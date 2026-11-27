@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import os
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PyQt6")
+
+from PyQt6.QtWidgets import QApplication
+
+from irt.config import Settings
+from irt.db.apply import apply_scan
+from irt.db.connect import connect
+from irt.db.migrate import migrate
+from irt.db.repo import ensure_station, ensure_system
+from irt.scan.base import RawNode, RawObservation, ScanResult
+from irt.ui.main_window import MainWindow
+
+
+@pytest.fixture
+def window(tmp_path):
+    os.environ["IRT_DATA_DIR"] = str(tmp_path / "data")
+    settings = Settings.load()
+    conn = connect(settings.db_path)
+    migrate(conn)
+    ensure_station(conn, "sta-a", "Station A", created_at=1, is_local=True)
+    ensure_system(conn, "sys-1", created_at=1, entry_point="10.0.0.1")
+    result = ScanResult(
+        system_id="sys-1",
+        started_at=1,
+        finished_at=2,
+        observations=(
+            RawObservation(
+                address="",
+                kind="present",
+                attrs={
+                    "vendor": 1,
+                    "product_code": 28,
+                    "serial": "AA",
+                    "major": 2,
+                    "minor": 1,
+                    "status": "00",
+                    "product_name": "1756-EN2T",
+                },
+            ),
+        ),
+        nodes=(RawNode(address="", kind="chassis"),),
+        stats={"entry_point": "10.0.0.1"},
+    )
+    from irt.domain.hlc import HLC
+
+    apply_scan(
+        conn,
+        result,
+        station_id="sta-a",
+        system_id="sys-1",
+        clock=HLC("sta-a"),
+    )
+    app = QApplication.instance() or QApplication([])
+    main = MainWindow(settings, conn)
+    yield main
+    main.close()
+    conn.close()
+    _ = app
+
+
+def test_window_shows_the_system_and_its_devices(window):
+    assert window.windowTitle()
+    assert window.tree.topLevelItemCount() == 1
+    assert window.model.rowCount() == 1
+
+
+def test_language_switch_reloads_the_model(window):
+    window.lang_combo.setCurrentIndex(window.lang_combo.findData("en"))
+    assert window.windowTitle() == "Inventarizer"
+    assert window.model.rowCount() == 1
+
+
+def test_search_filters_rows(window):
+    window.search.setText("1756-EN2T")
+    assert window.proxy.rowCount() == 1
+    window.search.setText("no-such-device")
+    assert window.proxy.rowCount() == 0

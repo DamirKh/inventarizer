@@ -176,6 +176,19 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_gui(_: argparse.Namespace) -> int:
+    try:
+        from irt.ui.app import run
+    except ImportError:  # pragma: no cover - depends on the installation
+        print(
+            "PyQt6 is not installed; install the gui extra:\n"
+            "    pip install 'inventarizer[gui]'",
+            file=sys.stderr,
+        )
+        return 1
+    return run()
+
+
 def _scan_transport():
     try:
         from irt.scan.cip import Pycomm3Transport
@@ -296,6 +309,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     station = sub.add_parser("station", help="print station and data locations")
     station.set_defaults(handler=cmd_station)
+
+    gui = sub.add_parser("gui", help="open the desktop application")
+    gui.set_defaults(handler=cmd_gui)
 
     scan = sub.add_parser("scan", help="scan one chassis and store the delta")
     scan.add_argument("--entry", required=True, help="entry point IP or CIP path")

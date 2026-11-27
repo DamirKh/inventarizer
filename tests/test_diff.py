@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from irt.db.apply import apply_scan
+from irt.db.diff import diff_last_scans
+from irt.db.queries import list_systems, node_names, set_declared_value
+from irt.db.repo import ensure_node, ensure_station, ensure_system
+from irt.scan.base import RawNode, RawObservation, ScanResult
+
+NOW = 1_700_000_000_000
+
+
+@pytest.fixture
+def env(db):
+    ensure_station(db, "sta-a", "Station A", created_at=NOW, is_local=True)
+    ensure_system(db, "sys-1", created_at=NOW, entry_point="10.0.0.1")
+    ensure_node(db, "nod-root", kind="chassis", address="", system_id="sys-1", created_at=NOW)
+    return SimpleNamespace(system="sys-1", station="sta-a")
+
+
+def module(serial: str, firmware=(2, 1), name="1756-EN2T") -> dict:
+    return {
+        "vendor": 1,
+        "product_type": 12,
+        "product_code": 28,
+        "major": firmware[0],
+        "minor": firmware[1],
+        "status": "00",
+        "serial": serial,
+        "product_name": name,
+    }
+
+
+def result(observations, finished_at=NOW) -> ScanResult:
+    nodes = [RawNode(address="", kind="chassis"), RawNode(address="bp/0", kind="slot"),
+             RawNode(address="bp/1", kind="slot")]
+    return ScanResult(
+        system_id="sys-1",
+        started_at=finished_at,
+        finished_at=finished_at,
+        observations=tuple(observations),
+        nodes=tuple(nodes),
+        stats={"entry_point": "10.0.0.1"},
+    )
+
+
+def run_scan(db, env, clock, observations, finished_at=NOW):
+    return apply_scan(
+        db,
+        result(observations, finished_at),
+        station_id=env.station,
+        system_id=env.system,
+        clock=clock,
+    )
+
+
+def test_diff_reports_added_and_changed_devices(db, env, clock):
+    run_scan(
+        db,
+        env,
+        clock,
+        [
+            RawObservation(address="", kind="present", attrs=module("AA")),
+            RawObservation(address="bp/0", kind="present", attrs=module("BB")),
+        ],
+    )
+    run_scan(
+        db,
+        env,
+        clock,
+        [
+            RawObservation(address="bp/0", kind="present", attrs=module("BB", firmware=(3, 0))),
+            RawObservation(address="bp/1", kind="present", attrs=module("CC")),
+        ],
+        finished_at=NOW + 1000,
+    )
+
+    _, _, entries = diff_last_scans(db, "sys-1")
+    by_address = {entry.address: entry for entry in entries}
+
+    assert set(by_address) == {"bp/0", "bp/1"}
+    assert by_address["bp/0"].change == "changed"
+    assert by_address["bp/1"].change == "added"
+    assert "" not in by_address
+
+
+def test_identical_scans_produce_no_diff(db, env, clock):
+    observations = [RawObservation(address="", kind="present", attrs=module("AA"))]
+    run_scan(db, env, clock, observations)
+    run_scan(db, env, clock, observations, finished_at=NOW + 1000)
+
+    _, _, entries = diff_last_scans(db, "sys-1")
+    assert entries == []
+
+
+def test_single_scan_is_compared_with_an_empty_state(db, env, clock):
+    run_scan(db, env, clock, [RawObservation(address="", kind="present", attrs=module("AA"))])
+
+    previous, current, entries = diff_last_scans(db, "sys-1")
+
+    assert not previous
+    assert current is not None
+    assert [entry.change for entry in entries] == ["added"]
+
+
+def test_empty_slot_is_reported_as_changed(db, env, clock):
+    run_scan(db, env, clock, [RawObservation(address="bp/0", kind="present", attrs=module("BB"))])
+    run_scan(db, env, clock, [RawObservation(address="bp/0", kind="empty")], finished_at=NOW + 1000)
+
+    _, _, entries = diff_last_scans(db, "sys-1")
+    assert [(entry.address, entry.change) for entry in entries] == [("bp/0", "changed")]
+
+
+def test_systems_are_listed_with_declared_names(db, env, clock):
+    run_scan(db, env, clock, [RawObservation(address="", kind="present", attrs=module("AA"))])
+    set_declared_value(
+        db,
+        entity_type="system",
+        entity_id="sys-1",
+        field="name",
+        value="Plant A",
+        station_id="sta-a",
+        clock=clock,
+    )
+
+    systems = list_systems(db)
+
+    assert [system.name for system in systems] == ["Plant A"]
+    assert systems[0].devices == 1
+    assert systems[0].last_scan is not None
+
+
+def test_node_names_come_from_declared_values(db, env, clock):
+    set_declared_value(
+        db,
+        entity_type="node",
+        entity_id="nod-root",
+        field="name",
+        value="Main chassis",
+        station_id="sta-a",
+        clock=clock,
+    )
+
+    assert node_names(db) == {"nod-root": "Main chassis"}

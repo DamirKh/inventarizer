@@ -1,0 +1,137 @@
+"""Read queries and declared-value helpers used by the UI and CLI."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+
+from irt.db.projections import rebuild
+from irt.db.repo import append_declared
+from irt.domain.hlc import HLC
+from irt.domain.ids import new_id
+from irt.domain.models import DeclaredRecord
+
+
+@dataclass(frozen=True, slots=True)
+class SystemSummary:
+    system_id: str
+    name: str
+    entry_point: str | None
+    devices: int
+    last_scan: int | None
+    nodes: int
+
+
+def _json_text(value: str | None, default: str = "") -> str:
+    if not value:
+        return default
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return default
+    return parsed if isinstance(parsed, str) else default
+
+
+def list_systems(conn: sqlite3.Connection) -> list[SystemSummary]:
+    rows = conn.execute(
+        """
+        SELECT s.system_id,
+               s.entry_point,
+               (SELECT value_json FROM proj_declared_latest d
+                 WHERE d.entity_type = 'system' AND d.entity_id = s.system_id
+                   AND d.field = 'name') AS name_json,
+               (SELECT COUNT(*) FROM proj_observed_current o
+                 WHERE o.system_id = s.system_id AND o.kind = 'present') AS devices,
+               (SELECT MAX(finished_at) FROM scan WHERE system_id = s.system_id) AS last_scan,
+               (SELECT COUNT(*) FROM node n WHERE n.system_id = s.system_id) AS nodes
+        FROM system s
+        """
+    ).fetchall()
+    result = [
+        SystemSummary(
+            system_id=row["system_id"],
+            name=_json_text(row["name_json"], row["system_id"]),
+            entry_point=row["entry_point"],
+            devices=row["devices"],
+            last_scan=row["last_scan"],
+            nodes=row["nodes"],
+        )
+        for row in rows
+    ]
+    return sorted(result, key=lambda item: item.name.lower())
+
+
+def node_names(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute(
+        """
+        SELECT entity_id, value_json FROM proj_declared_latest
+        WHERE entity_type = 'node' AND field = 'name'
+        """
+    ).fetchall()
+    return {row["entity_id"]: _json_text(row["value_json"]) for row in rows}
+
+
+def device_comments(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute(
+        """
+        SELECT entity_id, value_json FROM proj_declared_latest
+        WHERE entity_type = 'device' AND field = 'comment'
+        """
+    ).fetchall()
+    return {row["entity_id"]: _json_text(row["value_json"]) for row in rows}
+
+
+def system_nodes(conn: sqlite3.Connection, system_id: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM node WHERE system_id = ? ORDER BY address", (system_id,)
+    ).fetchall()
+
+
+def set_declared_value(
+    conn: sqlite3.Connection,
+    *,
+    entity_type: str,
+    entity_id: str,
+    field: str,
+    value: str,
+    station_id: str,
+    clock: HLC,
+    author: str | None = None,
+) -> None:
+    append_declared(
+        conn,
+        DeclaredRecord(
+            dec_id=new_id(),
+            entity_type=entity_type,
+            entity_id=entity_id,
+            field=field,
+            value=value,
+            hlc=clock.now(),
+            station_id=station_id,
+            created_at=clock_ms(clock),
+            author=author,
+        ),
+    )
+    rebuild(conn)
+
+
+def clock_ms(clock: HLC) -> int:
+    from irt.domain.hlc import decode
+
+    last = clock.last
+    return decode(last)[0] if last else 0
+
+
+def scan_history(
+    conn: sqlite3.Connection, system_id: str, limit: int = 10
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT scan_id, started_at, finished_at, status, entry_point
+        FROM scan WHERE system_id = ?
+        ORDER BY finished_at DESC, scan_id DESC
+        LIMIT ?
+        """,
+        (system_id, limit),
+    ).fetchall()
