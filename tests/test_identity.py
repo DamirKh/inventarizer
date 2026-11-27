@@ -86,3 +86,13 @@ def test_synthetic_serial_is_never_used_as_a_real_identity():
     )
     assert identity.key == "p:v:1:1C:AA:bp:1C"
     assert identity.serial is None
+
+
+def test_inverted_serial_detects_an_emulated_backplane():
+    from irt.domain.identity import is_inverted_serial
+
+    assert is_inverted_serial("fef21fce", "010de031")
+    assert is_inverted_serial("010DE031", "FEF21FCE")
+    assert not is_inverted_serial("010de031", "010de031")
+    assert not is_inverted_serial("", "010de031")
+    assert not is_inverted_serial("zzz", "010de031")

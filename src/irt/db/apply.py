@@ -313,6 +313,7 @@ def _chassis_identity(chassis, identities: dict[str, DeviceIdentity]):
         return resolve_chassis_identity(
             serial=chassis.serial,
             adapter_key=adapter.key if adapter is not None else None,
+            is_synthetic=chassis.is_synthetic,
         )
     except IdentityError:
         return None

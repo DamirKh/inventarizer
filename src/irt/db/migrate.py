@@ -330,6 +330,64 @@ def _migration_v6(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_v7(conn: sqlite3.Connection) -> None:
+    """Mark chassis emulated by an adapter (inverted serial) as synthetic."""
+    import json
+
+    from irt.domain.identity import is_inverted_serial
+
+    rows = conn.execute(
+        """
+        SELECT obs_id, scan_id, system_id, address, device_id, serial, hlc
+        FROM chassis_observation
+        WHERE device_id IS NOT NULL AND serial IS NOT NULL
+        """
+    ).fetchall()
+    if not rows:
+        return
+
+    conn.execute("DROP TRIGGER IF EXISTS trg_device_no_update")
+    address_cache: dict[str, list[str]] = {}
+
+    for row in rows:
+        system_id = row["system_id"]
+        if system_id not in address_cache:
+            address_cache[system_id] = [
+                item["address"]
+                for item in conn.execute(
+                    "SELECT DISTINCT address FROM observation WHERE system_id = ?",
+                    (system_id,),
+                )
+            ]
+        candidates = [row["address"]]
+        candidates.extend(
+            address
+            for address in address_cache[system_id]
+            if _parent_address(address) == row["address"]
+        )
+        for address in candidates:
+            observation = conn.execute(
+                """
+                SELECT attrs_json FROM observation
+                WHERE system_id = ? AND address = ? AND hlc <= ?
+                ORDER BY hlc DESC LIMIT 1
+                """,
+                (system_id, address, row["hlc"]),
+            ).fetchone()
+            if observation is None:
+                continue
+            try:
+                attrs = json.loads(observation["attrs_json"] or "{}")
+            except json.JSONDecodeError:
+                continue
+            if is_inverted_serial(row["serial"], attrs.get("serial")):
+                conn.execute(
+                    "UPDATE device SET is_synthetic = 1 WHERE device_id = ?",
+                    (row["device_id"],),
+                )
+                break
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
@@ -337,6 +395,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     4: _migration_v4,
     5: _migration_v5,
     6: _migration_v6,
+    7: _migration_v7,
 }
 
 

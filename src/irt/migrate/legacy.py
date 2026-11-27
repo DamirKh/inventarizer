@@ -21,7 +21,7 @@ import json
 import pickle
 import re
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -34,7 +34,7 @@ from irt.db.repo import (
     ensure_system_named,
 )
 from irt.domain.hlc import HLC, encode
-from irt.domain.identity import normalize_serial
+from irt.domain.identity import is_inverted_serial, normalize_serial
 from irt.domain.ids import new_id
 from irt.domain.models import ChassisRecord, DeclaredRecord
 from irt.scan.address import AddressError, normalize
@@ -227,6 +227,9 @@ def load_snapshot(
     if not backplanes_seen:
         snapshot.empty_addresses.extend(_empty_slots_from_backplanes(payload, snapshot))
     snapshot.empty_addresses = sorted(set(snapshot.empty_addresses))
+    snapshot.chassis = [
+        _with_virtual_flag(chassis, snapshot.modules) for chassis in snapshot.chassis
+    ]
     return snapshot
 
 
@@ -251,6 +254,29 @@ def load_main_config(path: Path) -> dict[str, str]:
         if isinstance(name, str) and isinstance(entry, str) and entry:
             result[name] = entry
     return result
+
+
+def _with_virtual_flag(chassis: ChassisRecord, modules: list[LegacyModule]) -> ChassisRecord:
+    """PCIC-style adapters emulate a chassis and report an inverted serial."""
+    candidates = [
+        module
+        for module in modules
+        if module.address == chassis.address
+        or _parent_of(module.address) == chassis.address
+    ]
+    for module in candidates:
+        if is_inverted_serial(chassis.serial, module.attrs.get("serial")):
+            return replace(chassis, is_synthetic=True)
+    return chassis
+
+
+def _parent_of(address: str) -> str | None:
+    if not address:
+        return None
+    parts = address.split("/")
+    if len(parts) < 2:
+        return None
+    return "/".join(parts[:-2])
 
 
 def snapshot_to_scan(snapshot: LegacySnapshot, *, system_id: str) -> ScanResult:

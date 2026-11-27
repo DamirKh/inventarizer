@@ -106,6 +106,7 @@ class ChassisRecord:
     major_rev: int | None = None
     minor_rev: int | None = None
     status: str | None = None
+    is_synthetic: bool = False
 
 
 @dataclass(frozen=True, slots=True)

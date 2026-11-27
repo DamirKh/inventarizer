@@ -104,8 +104,24 @@ def virtual_backplane_key(adapter_key: str) -> str:
     return f"p:{adapter_key}:bp:-"
 
 
+def is_inverted_serial(serial: object, other: object) -> bool:
+    """True when two hex serials are bitwise complements (32-bit).
+
+    Some adapters emulate a backplane and report the adapter serial inverted;
+    such a chassis has no physical presence.
+    """
+    left = normalize_serial(serial)
+    right = normalize_serial(other)
+    if not left or not right:
+        return False
+    try:
+        return (int(left, 16) ^ int(right, 16)) == 0xFFFFFFFF
+    except ValueError:
+        return False
+
+
 def resolve_chassis_identity(
-    *, serial: object = None, adapter_key: str | None = None
+    *, serial: object = None, adapter_key: str | None = None, is_synthetic: bool = False
 ) -> DeviceIdentity:
     """Chassis identities live in their own namespace because a backplane is
     not a module: it has a serial and a size, but no vendor or product code."""
@@ -116,7 +132,7 @@ def resolve_chassis_identity(
             vendor=None,
             product_code=None,
             serial=serial_no,
-            is_synthetic=False,
+            is_synthetic=is_synthetic,
         )
     key = virtual_backplane_key(adapter_key or "")
     return DeviceIdentity(

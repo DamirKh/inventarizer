@@ -300,3 +300,27 @@ def test_chassis_facts_are_recorded_once_per_change(db, scan_env, clock):
     assert db.execute(
         "SELECT COUNT(*) FROM placement WHERE device_id = ?", (rows[0]["device_id"],)
     ).fetchone()[0] == 1
+
+
+def test_synthetic_chassis_is_marked_as_such(db, scan_env, clock):
+    from irt.domain.models import ChassisRecord
+
+    result = ScanResult(
+        system_id="sys-1",
+        started_at=1_700_000_000_000,
+        finished_at=1_700_000_000_500,
+        observations=(RawObservation(address="", kind="present", attrs=module("AA")),),
+        nodes=(RawNode(address="", kind="chassis"),),
+        chassis=(
+            ChassisRecord(address="", serial="FEF21FCE", is_synthetic=True),
+        ),
+        stats={"entry_point": "10.0.0.1"},
+    )
+    apply_scan(
+        db, result, station_id=scan_env.station, system_id=scan_env.system, clock=clock
+    )
+
+    device = db.execute(
+        "SELECT is_synthetic FROM device WHERE identity_key = 'c:FEF21FCE'"
+    ).fetchone()
+    assert device["is_synthetic"] == 1

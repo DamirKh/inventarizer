@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 
+from irt.domain.identity import is_inverted_serial
 from irt.domain.models import ChassisRecord
 from irt.scan.base import (
     BackplaneInfo,
@@ -144,6 +145,7 @@ def scan_chassis(
                 major_rev=backplane.major_rev,
                 minor_rev=backplane.minor_rev,
                 status=backplane.status,
+                is_synthetic=is_inverted_serial(backplane.serial, root.serial),
             ),
         )
 

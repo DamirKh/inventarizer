@@ -317,3 +317,26 @@ def test_backfill_adds_chassis_to_an_already_imported_scan(db, clock, tmp_path):
     before = db.execute("SELECT COUNT(*) FROM chassis_observation").fetchone()[0]
     assert backfill_chassis(db, snapshot, scan, system_id=system_id) == 0
     assert db.execute("SELECT COUNT(*) FROM chassis_observation").fetchone()[0] == before
+
+
+def test_virtual_backplane_is_detected_by_inverted_serial(tmp_path):
+    payload = {
+        "module": {
+            "pcic": legacy_module(
+                "P1/bp/2/cnet/41", "010de031", name="1784-PCIC 4.10.42"
+            ),
+            "bp": {
+                "product_type": "Backplane",
+                "product_name": "Virtual Backplane",
+                "serial": "fef21fce",
+                "size": 0,
+                "path": "/bp/2/cnet/41/bp",
+                "system": "P1",
+            },
+        },
+        "bp": {},
+    }
+    snapshot = load_snapshot(write_snapshot(tmp_path / "P1.data", payload))
+
+    assert len(snapshot.chassis) == 1
+    assert snapshot.chassis[0].is_synthetic is True

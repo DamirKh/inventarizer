@@ -86,7 +86,13 @@ def chassis_by_address(
     conn: sqlite3.Connection, system_id: str
 ) -> dict[str, sqlite3.Row]:
     rows = conn.execute(
-        "SELECT * FROM v_chassis_current WHERE system_id = ?", (system_id,)
+        """
+        SELECT ch.*, d.is_synthetic
+        FROM v_chassis_current ch
+        LEFT JOIN device d ON d.device_id = ch.device_id
+        WHERE ch.system_id = ?
+        """,
+        (system_id,),
     ).fetchall()
     return {row["address"]: row for row in rows}
 
