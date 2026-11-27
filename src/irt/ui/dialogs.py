@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from PyQt6.QtWidgets import (
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -135,3 +136,44 @@ def _describe(row, area: str = "module") -> str:
     minor = attrs.get("minor")
     firmware = f" {major}.{minor}" if major is not None and minor is not None else ""
     return f"{model} {serial}{firmware}".strip()
+
+
+class MoveDialog(QDialog):
+    """Choose a rack/panel for a chassis, or remove it from any container."""
+
+    def __init__(
+        self,
+        language: str,
+        options: list[tuple[str | None, str]],
+        *,
+        current: str | None = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.language = language
+        self.setWindowTitle(tr(language, "move_node"))
+        self.setMinimumWidth(360)
+
+        self.combo = QComboBox()
+        for container_id, label in options:
+            self.combo.addItem(label, container_id)
+        index = self.combo.findData(current)
+        if index >= 0:
+            self.combo.setCurrentIndex(index)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr(language, "save"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
+            tr(language, "cancel")
+        )
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.combo)
+        layout.addWidget(buttons)
+
+    def value(self) -> str | None:
+        return self.combo.currentData()

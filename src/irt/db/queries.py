@@ -82,6 +82,57 @@ def device_comments(conn: sqlite3.Connection) -> dict[str, str]:
     return {row["entity_id"]: _json_text(row["value_json"]) for row in rows}
 
 
+def containers(conn: sqlite3.Connection, system_id: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT n.*, d.value_json AS name_json
+        FROM node n
+        LEFT JOIN proj_declared_latest d
+               ON d.entity_type = 'node' AND d.entity_id = n.node_id AND d.field = 'name'
+        WHERE n.system_id = ? AND n.kind IN ('rack', 'panel')
+        ORDER BY n.kind, n.created_at
+        """,
+        (system_id,),
+    ).fetchall()
+
+
+def container_bindings(conn: sqlite3.Connection, system_id: str) -> dict[str, str | None]:
+    rows = conn.execute(
+        """
+        SELECT b.node_id, b.container_id
+        FROM v_node_binding_current b
+        JOIN node n ON n.node_id = b.node_id
+        WHERE n.system_id = ?
+        """,
+        (system_id,),
+    ).fetchall()
+    return {row["node_id"]: row["container_id"] for row in rows}
+
+
+def container_path(conn: sqlite3.Connection, container_id: str) -> str | None:
+    """Human path of a container, e.g. ``Rack 1 / Panel A``."""
+    names = node_names(conn)
+    parts: list[str] = []
+    current = conn.execute(
+        "SELECT node_id, parent_id FROM node WHERE node_id = ?", (container_id,)
+    ).fetchone()
+    seen: set[str] = set()
+    while current is not None and current["node_id"] not in seen:
+        seen.add(current["node_id"])
+        label = names.get(current["node_id"])
+        if label:
+            parts.append(label)
+        current = (
+            conn.execute(
+                "SELECT node_id, parent_id FROM node WHERE node_id = ?",
+                (current["parent_id"],),
+            ).fetchone()
+            if current["parent_id"]
+            else None
+        )
+    return " / ".join(reversed(parts)) or None
+
+
 def chassis_by_address(
     conn: sqlite3.Connection, system_id: str
 ) -> dict[str, sqlite3.Row]:

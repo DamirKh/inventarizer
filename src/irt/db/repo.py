@@ -474,6 +474,69 @@ def get_or_create_node(
     return node_id
 
 
+def create_container(
+    conn: sqlite3.Connection,
+    *,
+    system_id: str,
+    kind: str,
+    name: str,
+    parent_id: str | None,
+    station_id: str,
+    hlc: str,
+    created_at: int,
+    author: str | None = None,
+) -> str:
+    """Create a rack or panel and give it a human name."""
+    if kind not in ("rack", "panel"):
+        raise ValueError(f"unsupported container kind: {kind}")
+    node_id = new_id()
+    ensure_node(
+        conn,
+        node_id,
+        kind=kind,
+        address=f"{kind}:{node_id}",
+        created_at=created_at,
+        system_id=system_id,
+        parent_id=parent_id,
+    )
+    append_declared(
+        conn,
+        DeclaredRecord(
+            dec_id=new_id(),
+            entity_type="node",
+            entity_id=node_id,
+            field="name",
+            value=name,
+            hlc=hlc,
+            station_id=station_id,
+            created_at=created_at,
+            author=author,
+        ),
+    )
+    return node_id
+
+
+def bind_node(
+    conn: sqlite3.Connection,
+    *,
+    node_id: str,
+    container_id: str | None,
+    station_id: str,
+    hlc: str,
+    created_at: int,
+    author: str | None = None,
+) -> None:
+    """Place a chassis into a rack/panel; NULL removes it from any container."""
+    conn.execute(
+        """
+        INSERT INTO node_binding
+            (node_id, container_id, hlc, station_id, author, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (node_id, container_id, hlc, station_id, author, created_at),
+    )
+
+
 def latest_observation(
     conn: sqlite3.Connection, system_id: str, address: str
 ) -> sqlite3.Row | None:

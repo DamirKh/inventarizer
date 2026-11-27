@@ -38,7 +38,8 @@ CREATE TABLE node (
     system_id  TEXT REFERENCES system(system_id),
     parent_id  TEXT REFERENCES node(node_id),
     kind       TEXT NOT NULL CHECK (kind IN (
-                   'system', 'chassis', 'slot', 'segment', 'warehouse', 'shelf')),
+                   'system', 'chassis', 'slot', 'segment', 'warehouse', 'shelf',
+                   'rack', 'panel')),
     address    TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     CHECK ((kind IN ('warehouse', 'shelf')) = (system_id IS NULL)),
@@ -46,6 +47,31 @@ CREATE TABLE node (
 ) STRICT;
 
 CREATE INDEX ix_node_parent ON node(parent_id);
+
+-- Manual placement of a chassis into a rack/panel. Kept separate from
+-- node.parent_id because parent_id is derived from the CIP address and must
+-- not be rewritten when a chassis is moved between cabinets.
+CREATE TABLE node_binding (
+    node_id      TEXT NOT NULL REFERENCES node(node_id),
+    container_id TEXT REFERENCES node(node_id),
+    hlc          TEXT NOT NULL,
+    station_id   TEXT NOT NULL REFERENCES station(station_id),
+    author       TEXT,
+    created_at   INTEGER NOT NULL,
+    PRIMARY KEY (node_id, hlc)
+) STRICT;
+
+CREATE INDEX ix_node_binding_node ON node_binding(node_id, hlc DESC);
+
+CREATE VIEW v_node_binding_current AS
+SELECT node_id, container_id, hlc, station_id, author, created_at
+FROM (
+    SELECT b.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY node_id ORDER BY hlc DESC, station_id DESC
+           ) AS rn
+    FROM node_binding b
+) WHERE rn = 1;
 
 CREATE TABLE device (
     device_id    TEXT PRIMARY KEY,

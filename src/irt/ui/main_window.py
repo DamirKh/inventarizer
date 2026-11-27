@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections import defaultdict
 
 from PyQt6.QtCore import Qt, QThread
@@ -34,6 +35,9 @@ from irt.db.diff import diff_last_scans
 from irt.db.projections import rebuild
 from irt.db.queries import (
     chassis_by_address,
+    container_bindings,
+    container_path,
+    containers,
     device_comments,
     display_composition,
     inventory,
@@ -42,7 +46,8 @@ from irt.db.queries import (
     set_declared_value,
     system_nodes,
 )
-from irt.ui.dialogs import DiffDialog, ScanDialog
+from irt.db.repo import bind_node, create_container
+from irt.ui.dialogs import DiffDialog, MoveDialog, ScanDialog
 from irt.ui.i18n import LANGUAGES, tr
 from irt.ui.model import COLUMNS, CompositionModel, SearchProxy
 from irt.ui.worker import ScanWorker
@@ -76,6 +81,10 @@ class MainWindow(QMainWindow):
         self.action_refresh = self.toolbar.addAction("", self.refresh)
         self.action_scan = self.toolbar.addAction("", self.start_scan)
         self.action_diff = self.toolbar.addAction("", self.show_diff)
+        self.toolbar.addSeparator()
+        self.action_rack = self.toolbar.addAction("", self.add_rack)
+        self.action_panel = self.toolbar.addAction("", self.add_panel)
+        self.action_move = self.toolbar.addAction("", self.move_selected)
         self.toolbar.addSeparator()
 
         self.search = QLineEdit()
@@ -143,6 +152,9 @@ class MainWindow(QMainWindow):
         self.action_refresh.setText(tr_("refresh"))
         self.action_scan.setText(tr_("scan"))
         self.action_diff.setText(tr_("diff"))
+        self.action_rack.setText(tr_("add_rack"))
+        self.action_panel.setText(tr_("add_panel"))
+        self.action_move.setText(tr_("move_node"))
         self.search.setPlaceholderText(tr_("search"))
         self.tree.setHeaderLabels([tr_("node"), tr_("info")])
         self.detail_box.setTitle(tr_("detail"))
@@ -175,6 +187,21 @@ class MainWindow(QMainWindow):
         self._names = names
         self._comments = comments
         self._system_names = {summary.system_id: summary.name for summary in systems}
+        self._nodes_by_system = {}
+        self._bindings_by_system = {}
+        self._container_labels = {}
+        for summary in systems:
+            nodes = system_nodes(self.conn, summary.system_id)
+            self._nodes_by_system[summary.system_id] = {
+                node["node_id"]: node for node in nodes
+            }
+            self._bindings_by_system[summary.system_id] = container_bindings(
+                self.conn, summary.system_id
+            )
+            for container in containers(self.conn, summary.system_id):
+                label = container_path(self.conn, container["node_id"])
+                if label:
+                    self._container_labels[container["node_id"]] = label
         self._chassis = {
             summary.system_id: chassis_by_address(self.conn, summary.system_id)
             for summary in systems
@@ -221,9 +248,13 @@ class MainWindow(QMainWindow):
         composition: dict,
     ) -> None:
         nodes = system_nodes(self.conn, system_id)
+        bindings = self._bindings_by_system.get(system_id, {})
         by_parent: dict[str | None, list[sqlite3.Row]] = defaultdict(list)
         for node in nodes:
-            by_parent[node["parent_id"]].append(node)
+            parent = node["parent_id"]
+            if node["kind"] in ("chassis", "segment") and node["node_id"] in bindings:
+                parent = bindings[node["node_id"]]
+            by_parent[parent].append(node)
 
         def add(parent: QTreeWidgetItem, parent_id: str | None, depth: int) -> None:
             if depth > 8:
@@ -261,9 +292,13 @@ class MainWindow(QMainWindow):
             return f"ControlNet {address.rsplit('/', 1)[-1]}"
         if node["kind"] == "slot":
             return f"{tr(self.language, 'slot')} {address.rsplit('/', 1)[-1]}"
+        if node["kind"] in ("rack", "panel"):
+            return tr(self.language, node["kind"])
         return address or tr(self.language, "system")
 
     def _node_info(self, node: sqlite3.Row, composition: dict) -> str:
+        if node["kind"] in ("rack", "panel"):
+            return ""
         if node["kind"] != "slot":
             return self._chassis_text(node["system_id"], node["address"])
         row = composition.get(node["address"])
@@ -278,7 +313,34 @@ class MainWindow(QMainWindow):
     def _composition(self) -> list[dict]:
         if self._system_id is None:
             return []
-        return display_composition(inventory(self.conn, self._system_id))
+        rows = display_composition(inventory(self.conn, self._system_id))
+        return self._with_containers(rows, self._system_id)
+
+    def _with_containers(self, rows: list[dict], system_id: str) -> list[dict]:
+        nodes = self._nodes_by_system.get(system_id, {})
+        bindings = self._bindings_by_system.get(system_id, {})
+        by_address = {node["address"]: node for node in nodes.values()}
+        for row in rows:
+            node_id = row.get("node_id")
+            if not node_id:
+                node = by_address.get(row.get("address"))
+                node_id = node["node_id"] if node else None
+            container_id = None
+            seen: set[str] = set()
+            while node_id and node_id not in seen:
+                seen.add(node_id)
+                node = nodes.get(node_id)
+                if node is None:
+                    break
+                if node["kind"] in ("chassis", "segment"):
+                    if node_id in bindings:
+                        container_id = bindings[node_id]
+                    break
+                node_id = node["parent_id"]
+            row["container"] = (
+                self._container_labels.get(container_id, "") if container_id else ""
+            )
+        return rows
 
     def _reload_table(self) -> None:
         exact = self._current is not None and self._current.get("node_kind") == "slot"
@@ -409,6 +471,120 @@ class MainWindow(QMainWindow):
             value=value,
             station_id=self.settings.station_id,
             clock=clock,
+            author=self.settings.station_name,
+        )
+        self.refresh()
+
+    def _clock(self):
+        from irt.db.clock import load_clock
+
+        return load_clock(self.conn, self.settings.station_id)
+
+    def _location(self, node: dict) -> str:
+        return f"{tr(self.language, 'address')}: {node.get('address') or ''}"
+
+    def add_rack(self) -> None:
+        if not self._system_id:
+            QMessageBox.information(
+                self, tr(self.language, "add_rack"), tr(self.language, "need_system")
+            )
+            return
+        name, ok = QInputDialog.getText(
+            self, tr(self.language, "add_rack"), tr(self.language, "container_name")
+        )
+        if not ok or not name.strip():
+            return
+        clock = self._clock()
+        create_container(
+            self.conn,
+            system_id=self._system_id,
+            kind="rack",
+            name=name.strip(),
+            parent_id=None,
+            station_id=self.settings.station_id,
+            hlc=clock.now(),
+            created_at=int(time.time() * 1000),
+            author=self.settings.station_name,
+        )
+        self.refresh()
+
+    def add_panel(self) -> None:
+        if not self._system_id:
+            QMessageBox.information(
+                self, tr(self.language, "add_panel"), tr(self.language, "need_system")
+            )
+            return
+        racks = [
+            item
+            for item in containers(self.conn, self._system_id)
+            if item["kind"] == "rack"
+        ]
+        if not racks:
+            QMessageBox.information(
+                self, tr(self.language, "add_panel"), tr(self.language, "need_rack")
+            )
+            return
+        current = self._current or {}
+        rack_id = None
+        if current.get("node_kind") == "rack":
+            rack_id = current["node_id"]
+        elif current.get("node_kind") == "panel":
+            parent_id = self._nodes_by_system[self._system_id].get(
+                current["node_id"], {}
+            )
+            rack_id = parent_id["parent_id"] if parent_id else None
+        rack_id = rack_id or racks[0]["node_id"]
+
+        name, ok = QInputDialog.getText(
+            self, tr(self.language, "add_panel"), tr(self.language, "container_name")
+        )
+        if not ok or not name.strip():
+            return
+        clock = self._clock()
+        create_container(
+            self.conn,
+            system_id=self._system_id,
+            kind="panel",
+            name=name.strip(),
+            parent_id=rack_id,
+            station_id=self.settings.station_id,
+            hlc=clock.now(),
+            created_at=int(time.time() * 1000),
+            author=self.settings.station_name,
+        )
+        self.refresh()
+
+    def move_selected(self) -> None:
+        current = self._current or {}
+        if current.get("node_kind") not in ("chassis", "segment"):
+            QMessageBox.information(
+                self, tr(self.language, "move_node"), tr(self.language, "need_chassis")
+            )
+            return
+        system_id = current.get("system_id")
+        options: list[tuple[str | None, str]] = [
+            (None, tr(self.language, "no_container"))
+        ]
+        for item in containers(self.conn, system_id):
+            options.append(
+                (item["node_id"], self._container_labels.get(item["node_id"], ""))
+            )
+        current_container = self._bindings_by_system.get(system_id, {}).get(
+            current["node_id"]
+        )
+        dialog = MoveDialog(
+            self.language, options, current=current_container, parent=self
+        )
+        if dialog.exec() != MoveDialog.DialogCode.Accepted:
+            return
+        clock = self._clock()
+        bind_node(
+            self.conn,
+            node_id=current["node_id"],
+            container_id=dialog.value(),
+            station_id=self.settings.station_id,
+            hlc=clock.now(),
+            created_at=int(time.time() * 1000),
             author=self.settings.station_name,
         )
         self.refresh()

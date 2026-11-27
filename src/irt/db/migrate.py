@@ -28,6 +28,7 @@ APPEND_ONLY_TABLES = (
     "placement",
     "declared",
     "chassis_observation",
+    "node_binding",
     "l5x_import",
     "expectation",
 )
@@ -466,6 +467,69 @@ def _migration_v9(conn: sqlite3.Connection) -> None:
     _remove_synthetic_chassis(conn)
 
 
+def _migration_v10(conn: sqlite3.Connection) -> None:
+    """Add rack/panel node kinds and the chassis binding log."""
+    schema = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'node'"
+    ).fetchone()
+    if schema is None or "'rack'" not in schema["sql"]:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            conn.executescript(
+                """
+                BEGIN;
+                DROP TABLE IF EXISTS node_v10;
+                CREATE TABLE node_v10 (
+                    node_id    TEXT PRIMARY KEY,
+                    system_id  TEXT REFERENCES system(system_id),
+                    parent_id  TEXT REFERENCES node_v10(node_id),
+                    kind       TEXT NOT NULL CHECK (kind IN (
+                                   'system', 'chassis', 'slot', 'segment',
+                                   'warehouse', 'shelf', 'rack', 'panel')),
+                    address    TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    CHECK ((kind IN ('warehouse', 'shelf')) = (system_id IS NULL)),
+                    UNIQUE (system_id, address)
+                ) STRICT;
+                INSERT INTO node_v10
+                    (node_id, system_id, parent_id, kind, address, created_at)
+                SELECT node_id, system_id, parent_id, kind, address, created_at
+                FROM node;
+                DROP TABLE node;
+                ALTER TABLE node_v10 RENAME TO node;
+                CREATE INDEX ix_node_parent ON node(parent_id);
+                COMMIT;
+                """
+            )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS node_binding (
+            node_id      TEXT NOT NULL REFERENCES node(node_id),
+            container_id TEXT REFERENCES node(node_id),
+            hlc          TEXT NOT NULL,
+            station_id   TEXT NOT NULL REFERENCES station(station_id),
+            author       TEXT,
+            created_at   INTEGER NOT NULL,
+            PRIMARY KEY (node_id, hlc)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS ix_node_binding_node
+            ON node_binding(node_id, hlc DESC);
+        CREATE VIEW IF NOT EXISTS v_node_binding_current AS
+        SELECT node_id, container_id, hlc, station_id, author, created_at
+        FROM (
+            SELECT b.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY node_id ORDER BY hlc DESC, station_id DESC
+                   ) AS rn
+            FROM node_binding b
+        ) WHERE rn = 1;
+        """
+    )
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
@@ -476,6 +540,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     7: _migration_v7,
     8: _migration_v8,
     9: _migration_v9,
+    10: _migration_v10,
 }
 
 

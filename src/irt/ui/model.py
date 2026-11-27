@@ -15,7 +15,18 @@ from PyQt6.QtCore import (
 
 from irt.ui.i18n import tr
 
-COLUMNS = ("address", "kind", "model", "serial", "size", "firmware", "status", "vendor", "seen")
+COLUMNS = (
+    "address",
+    "container",
+    "kind",
+    "model",
+    "serial",
+    "size",
+    "firmware",
+    "status",
+    "vendor",
+    "seen",
+)
 _NO_INDEX = QModelIndex()
 
 
