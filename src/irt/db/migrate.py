@@ -84,9 +84,42 @@ def _migration_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _parent_address(address: str) -> str | None:
+    if not address:
+        return None
+    parts = address.split("/")
+    if len(parts) < 2:
+        return None
+    return "/".join(parts[:-2])
+
+
+def _migration_v3(conn: sqlite3.Connection) -> None:
+    """Rebuild the node hierarchy from addresses.
+
+    Nodes created before this version all pointed at the system root, which
+    flattened every remote chassis into one. parent_id is structural data, not
+    a historical fact, so a one-off repair is correct here.
+    """
+    conn.execute("DROP TRIGGER IF EXISTS trg_node_no_update")
+    rows = conn.execute("SELECT node_id, system_id, address FROM node").fetchall()
+    by_address = {(row["system_id"], row["address"]): row["node_id"] for row in rows}
+    for row in rows:
+        parent_address = _parent_address(row["address"])
+        if parent_address is None:
+            continue
+        parent_id = by_address.get((row["system_id"], parent_address))
+        if parent_id is None:
+            continue
+        conn.execute(
+            "UPDATE node SET parent_id = ? WHERE node_id = ?",
+            (parent_id, row["node_id"]),
+        )
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
+    3: _migration_v3,
 }
 
 

@@ -217,3 +217,42 @@ def test_clock_is_persisted_between_runs(db, scan_env):
 
     assert HLC.restore(scan_env.station, first).last == first
     assert second > first
+
+
+def test_remote_chassis_hierarchy_is_preserved(db, scan_env, clock):
+    result = make_result(
+        [
+            RawObservation(address="", kind="present", attrs=module("AA")),
+            RawObservation(address="bp/2", kind="present", attrs=module("BB")),
+            RawObservation(
+                address="bp/2/cnet/1/bp/0", kind="present", attrs=module("CC")
+            ),
+        ]
+    )
+    result = ScanResult(
+        system_id=result.system_id,
+        started_at=result.started_at,
+        finished_at=result.finished_at,
+        observations=result.observations,
+        nodes=(
+            RawNode(address="", kind="chassis"),
+            RawNode(address="bp/2", kind="slot"),
+            RawNode(address="bp/2/cnet/1", kind="segment"),
+            RawNode(address="bp/2/cnet/1/bp/0", kind="slot"),
+        ),
+        stats=result.stats,
+    )
+    apply(db, scan_env, clock, result)
+
+    rows = db.execute(
+        "SELECT node_id, address, parent_id FROM node WHERE system_id = ?",
+        (scan_env.system,),
+    ).fetchall()
+    by_address = {row["address"]: row for row in rows}
+
+    assert by_address["bp/2"]["parent_id"] == by_address[""]["node_id"]
+    assert by_address["bp/2/cnet/1"]["parent_id"] == by_address["bp/2"]["node_id"]
+    assert (
+        by_address["bp/2/cnet/1/bp/0"]["parent_id"]
+        == by_address["bp/2/cnet/1"]["node_id"]
+    )

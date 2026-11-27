@@ -13,9 +13,9 @@ def table_names(conn) -> set[str]:
 
 
 def test_migrate_is_idempotent(db):
-    assert schema_version(db) == 2
-    assert migrate(db) == 2
-    assert schema_version(db) == 2
+    assert schema_version(db) == 3
+    assert migrate(db) == 3
+    assert schema_version(db) == 3
 
 
 def test_core_tables_exist(db):
@@ -161,3 +161,39 @@ def test_derived_intervals_are_ordered_by_hlc(db, env):
     assert [row["firmware"] for row in db.execute("SELECT * FROM v_device_state_current")] == [
         "fw-2"
     ]
+
+
+def test_migration_v3_rebuilds_the_node_hierarchy(tmp_path):
+    from irt.db.connect import connect
+    from irt.db.repo import ensure_node, ensure_system
+
+    conn = connect(tmp_path / "v2.db")
+    migrate(conn, target=2)
+    ensure_system(conn, "sys-1", created_at=0)
+    for node_id, address in (
+        ("n-root", ""),
+        ("n-slot", "bp/2"),
+        ("n-cnet", "bp/2/cnet/1"),
+        ("n-remote", "bp/2/cnet/1/bp/0"),
+    ):
+        ensure_node(
+            conn,
+            node_id,
+            kind="chassis" if address == "" else "slot",
+            address=address,
+            system_id="sys-1",
+            parent_id="n-root" if address else None,
+            created_at=0,
+        )
+
+    migrate(conn)
+
+    parents = {
+        row["address"]: row["parent_id"]
+        for row in conn.execute("SELECT address, parent_id FROM node")
+    }
+    assert parents[""] is None
+    assert parents["bp/2"] == "n-root"
+    assert parents["bp/2/cnet/1"] == "n-slot"
+    assert parents["bp/2/cnet/1/bp/0"] == "n-cnet"
+    conn.close()

@@ -84,24 +84,22 @@ def apply_scan(
         if refresh_projections:
             rebuild(conn)
 
-        root_node = get_or_create_node(
+        node_ids: dict[str, str] = {}
+        _ensure_node_path(
             conn,
             system_id=system_id,
             address="",
-            kind="chassis",
-            parent_id=None,
+            node_ids=node_ids,
             created_at=result.finished_at,
         )
-        node_ids: dict[str, str] = {"": root_node}
-        for raw_node in result.nodes:
-            parent = root_node if raw_node.address else None
-            node_ids[raw_node.address] = get_or_create_node(
+        for raw_node in sorted(result.nodes, key=lambda item: _depth(item.address)):
+            _ensure_node_path(
                 conn,
                 system_id=system_id,
                 address=raw_node.address,
-                kind=raw_node.kind,
-                parent_id=parent,
+                node_ids=node_ids,
                 created_at=result.finished_at,
+                kind=raw_node.kind,
             )
 
         identities: dict[str, DeviceIdentity] = {}
@@ -137,17 +135,13 @@ def apply_scan(
 
         drafts: list[ObservationDraft] = []
         for raw in result.observations:
-            node_id = node_ids.get(raw.address)
-            if node_id is None:
-                node_id = get_or_create_node(
-                    conn,
-                    system_id=system_id,
-                    address=raw.address,
-                    kind="slot" if raw.address else "chassis",
-                    parent_id=root_node if raw.address else None,
-                    created_at=result.finished_at,
-                )
-                node_ids[raw.address] = node_id
+            node_id = _ensure_node_path(
+                conn,
+                system_id=system_id,
+                address=raw.address,
+                node_ids=node_ids,
+                created_at=result.finished_at,
+            )
 
             attrs = dict(raw.attrs)
             attrs_hash = json_hash(attrs)
@@ -225,6 +219,54 @@ def apply_scan(
             rebuild(conn)
 
     return summary
+
+
+def _depth(address: str) -> int:
+    return len(address.split("/")) if address else 0
+
+
+def _node_kind(address: str) -> str:
+    if not address:
+        return "chassis"
+    parts = address.split("/")
+    return "slot" if len(parts) >= 2 and parts[-2] == "bp" else "segment"
+
+
+def _ensure_node_path(
+    conn: sqlite3.Connection,
+    *,
+    system_id: str,
+    address: str,
+    node_ids: dict[str, str],
+    created_at: int,
+    kind: str | None = None,
+) -> str:
+    """Create a node and all of its ancestors, wiring parent_id by address."""
+    existing = node_ids.get(address)
+    if existing is not None:
+        return existing
+
+    parent_address = _parent_address(address)
+    parent_id = None
+    if parent_address is not None:
+        parent_id = _ensure_node_path(
+            conn,
+            system_id=system_id,
+            address=parent_address,
+            node_ids=node_ids,
+            created_at=created_at,
+        )
+
+    node_id = get_or_create_node(
+        conn,
+        system_id=system_id,
+        address=address,
+        kind=kind or _node_kind(address),
+        parent_id=parent_id,
+        created_at=created_at,
+    )
+    node_ids[address] = node_id
+    return node_id
 
 
 def _parent_address(address: str) -> str | None:
