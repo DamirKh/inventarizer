@@ -1,0 +1,431 @@
+"""Import pickle snapshots produced by CIP_IRT.
+
+The legacy application stored one flat dictionary of modules per system and
+kept previous snapshots as whole files. We import the last snapshot of every
+system (``<System>.data`` or ``global.data``) and turn it into a single
+``legacy`` scan.
+
+Design notes:
+
+* Unpickling is restricted to builtin containers and scalars: a migration tool
+  should not execute arbitrary code from a file it did not create.
+* The old module dictionary was keyed by serial in early versions and by path
+  in later ones. Only the ``path`` field is trusted.
+* Backplanes are imported as empty-slot observations when the backplane serial
+  can be matched to a module; unmatched backplanes are reported, not guessed.
+"""
+
+from __future__ import annotations
+
+import pickle
+import re
+import sqlite3
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from irt.db.apply import apply_scan, clock_physical
+from irt.db.projections import rebuild
+from irt.db.repo import append_declared, ensure_station, ensure_system_named
+from irt.domain.hlc import HLC
+from irt.domain.identity import normalize_serial
+from irt.domain.ids import new_id
+from irt.domain.models import DeclaredRecord
+from irt.scan.address import AddressError, normalize
+from irt.scan.base import RawNode, RawObservation, ScanResult
+
+IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+TIME_SUFFIX_RE = re.compile(r"\.\d{8}T?\d*$")
+
+_ALLOWED_GLOBALS = {
+    "dict",
+    "list",
+    "tuple",
+    "set",
+    "frozenset",
+    "str",
+    "int",
+    "float",
+    "bytes",
+    "bytearray",
+    "bool",
+    "complex",
+}
+
+
+class LegacyFormatError(ValueError):
+    """Raised when a legacy file cannot be understood."""
+
+
+class SafeUnpickler(pickle.Unpickler):
+    """Unpickler that only allows builtin data types."""
+
+    def find_class(self, module: str, name: str):
+        if module in {"builtins", "__builtin__"} and name in _ALLOWED_GLOBALS:
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError(f"unsupported object in legacy file: {module}.{name}")
+
+
+@dataclass(slots=True)
+class LegacyModule:
+    address: str
+    attrs: dict[str, object]
+
+
+@dataclass(slots=True)
+class LegacySnapshot:
+    source: Path
+    system_name: str
+    entry_point: str | None
+    modules: list[LegacyModule] = field(default_factory=list)
+    empty_addresses: list[str] = field(default_factory=list)
+    taken_at: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class MigrationReport:
+    source: Path
+    system_name: str
+    system_id: str | None = None
+    scan_id: str | None = None
+    observations: int = 0
+    devices_created: int = 0
+    comments_matched: int = 0
+    comments_unmatched: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+def discover_snapshots(path: Path) -> list[Path]:
+    """Return the last snapshot per system, ignoring ``prev/`` as requested."""
+    path = Path(path).expanduser()
+    if path.is_file():
+        return [path]
+
+    files = sorted(item for item in path.glob("*.data") if item.is_file())
+    per_system = [item for item in files if item.name != "global.data"]
+    if per_system:
+        return per_system
+    return [item for item in files if item.name == "global.data"]
+
+
+def load_snapshot(path: Path) -> LegacySnapshot:
+    path = Path(path).expanduser()
+    try:
+        with path.open("rb") as handle:
+            payload = SafeUnpickler(handle).load()
+    except (OSError, pickle.UnpicklingError, EOFError) as exc:
+        raise LegacyFormatError(f"{path}: cannot read legacy snapshot: {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise LegacyFormatError(f"{path}: expected a dictionary, got {type(payload).__name__}")
+
+    modules_raw = payload.get("module") or {}
+    if not isinstance(modules_raw, dict):
+        raise LegacyFormatError(f"{path}: 'module' is not a dictionary")
+
+    system_name = _detect_system_name(modules_raw, path)
+    entry_point = _detect_entry_point(modules_raw)
+    snapshot = LegacySnapshot(
+        source=path,
+        system_name=system_name,
+        entry_point=entry_point,
+        taken_at=int(path.stat().st_mtime * 1000),
+    )
+
+    addresses: dict[str, LegacyModule] = {}
+    for module in modules_raw.values():
+        if not isinstance(module, dict):
+            continue
+        raw_path = module.get("path")
+        if not raw_path:
+            snapshot.warnings.append(f"module without path: {module.get('serial')!r}")
+            continue
+        try:
+            address = _normalise_legacy_path(str(raw_path))
+        except AddressError as exc:
+            snapshot.warnings.append(f"unsupported path {raw_path!r}: {exc}")
+            continue
+
+        product_name = module.get("product_name")
+        if product_name == "Empty slot":
+            snapshot.empty_addresses.append(address)
+            continue
+        if module.get("product_type") == "Backplane":
+            # A synthetic backplane pseudo-module is not a device.
+            continue
+
+        addresses[address] = LegacyModule(address=address, attrs=_module_attrs(module))
+
+    snapshot.modules = sorted(addresses.values(), key=lambda item: item.address)
+    snapshot.empty_addresses.extend(_empty_slots_from_backplanes(payload, snapshot))
+    snapshot.empty_addresses = sorted(set(snapshot.empty_addresses))
+    return snapshot
+
+
+def snapshot_to_scan(snapshot: LegacySnapshot, *, system_id: str) -> ScanResult:
+    observations: list[RawObservation] = [
+        RawObservation(address=module.address, kind="present", attrs=module.attrs)
+        for module in snapshot.modules
+    ]
+    observations.extend(
+        RawObservation(address=address, kind="empty") for address in snapshot.empty_addresses
+    )
+    return ScanResult(
+        system_id=system_id,
+        started_at=snapshot.taken_at,
+        finished_at=snapshot.taken_at,
+        observations=tuple(observations),
+        nodes=tuple(_nodes_for(observations)),
+        status="legacy",
+        stats={
+            "source": "legacy",
+            "file": snapshot.source.name,
+            "entry_point": snapshot.entry_point,
+            "modules": len(snapshot.modules),
+            "empty": len(snapshot.empty_addresses),
+        },
+    )
+
+
+def migrate_snapshot(
+    conn: sqlite3.Connection,
+    snapshot: LegacySnapshot,
+    *,
+    station_id: str,
+    clock: HLC,
+    author: str = "migration",
+) -> MigrationReport:
+    report = MigrationReport(source=snapshot.source, system_name=snapshot.system_name)
+    report.warnings = list(snapshot.warnings)
+
+    now = snapshot.taken_at or 0
+    ensure_station(conn, station_id, "legacy CIP_IRT", created_at=now)
+    rebuild(conn)
+    system_id = ensure_system_named(
+        conn,
+        snapshot.system_name,
+        entry_point=snapshot.entry_point,
+        station_id=station_id,
+        hlc=clock.now(),
+        created_at=now,
+        author=author,
+    )
+    report.system_id = system_id
+    rebuild(conn)
+
+    result = snapshot_to_scan(snapshot, system_id=system_id)
+    summary = apply_scan(
+        conn,
+        result,
+        station_id=station_id,
+        system_id=system_id,
+        clock=clock,
+        author=author,
+        source="legacy",
+    )
+    report.scan_id = summary.scan_id
+    report.observations = summary.observations
+    report.devices_created = summary.devices_created
+
+    rebuild(conn)
+    return report
+
+
+def migrate_comments(
+    conn: sqlite3.Connection,
+    comments: dict[str, str],
+    *,
+    station_id: str,
+    clock: HLC,
+    author: str = "migration",
+) -> tuple[int, list[str]]:
+    """Attach legacy comments to devices by serial; return (matched, unmatched)."""
+    matched = 0
+    unmatched: list[str] = []
+    now = clock_physical(clock)
+
+    for serial, text in comments.items():
+        normalised = normalize_serial(serial)
+        device = conn.execute(
+            "SELECT device_id FROM device WHERE serial = ?", (normalised,)
+        ).fetchone()
+        if device is None:
+            unmatched.append(serial)
+            continue
+        append_declared(
+            conn,
+            DeclaredRecord(
+                dec_id=new_id(),
+                entity_type="device",
+                entity_id=device["device_id"],
+                field="comment",
+                value=text,
+                hlc=clock.now(),
+                station_id=station_id,
+                created_at=now,
+                author=author,
+            ),
+        )
+        matched += 1
+
+    rebuild(conn)
+    return matched, unmatched
+
+
+def parse_comments(path: Path) -> dict[str, str]:
+    """Parse ``comments.txt`` in the legacy format: serial line, indented body."""
+    path = Path(path).expanduser()
+    if not path.exists():
+        return {}
+    comments: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("#"):
+            continue
+        if line.startswith("  "):
+            if current is not None:
+                comments.setdefault(current, []).append(line.strip())
+            continue
+        if not line.strip():
+            continue
+        current = line.split()[0]
+    return {serial: "\n".join(lines) for serial, lines in comments.items() if lines}
+
+
+# ---------------------------------------------------------------------------
+# Internals
+# ---------------------------------------------------------------------------
+
+
+def _normalise_legacy_path(raw: str) -> str:
+    parts = [part for part in raw.replace("\\", "/").split("/") if part and part != "."]
+    while parts and parts[0].lower() not in {"bp", "cnet"}:
+        parts.pop(0)
+    if not parts:
+        return ""
+    return normalize("/".join(parts))
+
+
+def _module_attrs(module: dict) -> dict[str, object]:
+    return {
+        "vendor": module.get("vendor#"),
+        "product_type": module.get("product_type#"),
+        "product_code": module.get("product_code"),
+        "major": module.get("major"),
+        "minor": module.get("minor"),
+        "status": _status_hex(module.get("status")),
+        "serial": module.get("serial"),
+        "product_name": module.get("product_name"),
+    }
+
+
+def _status_hex(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        return value.hex()
+    return str(value)
+
+
+def _detect_system_name(modules: dict, path: Path) -> str:
+    named = {
+        str(module["system"])
+        for module in modules.values()
+        if isinstance(module, dict) and module.get("system")
+    }
+    if len(named) == 1:
+        return named.pop()
+
+    prefixes = set()
+    for module in modules.values():
+        if not isinstance(module, dict):
+            continue
+        raw = str(module.get("path") or "")
+        first = raw.replace("\\", "/").lstrip("/").split("/", 1)[0]
+        if first and first.lower() not in {"bp", "cnet"}:
+            prefixes.add(first)
+    if len(prefixes) == 1:
+        return prefixes.pop()
+
+    stem = TIME_SUFFIX_RE.sub("", path.stem)
+    return stem or "Legacy system"
+
+
+def _detect_entry_point(modules: dict) -> str | None:
+    prefixes = set()
+    for module in modules.values():
+        if not isinstance(module, dict):
+            continue
+        raw = str(module.get("path") or "")
+        first = raw.replace("\\", "/").lstrip("/").split("/", 1)[0]
+        if first and first.lower() not in {"bp", "cnet"}:
+            prefixes.add(first)
+    if len(prefixes) == 1:
+        candidate = prefixes.pop()
+        if IP_RE.match(candidate) or "." in candidate:
+            return candidate
+    return None
+
+
+def _empty_slots_from_backplanes(payload: dict, snapshot: LegacySnapshot) -> list[str]:
+    """Recover empty slots when a backplane can be mapped to a chassis."""
+    backplanes = payload.get("bp")
+    if not isinstance(backplanes, dict):
+        return []
+
+    by_serial: dict[str, str] = {}
+    for module in payload.get("module", {}).values():
+        if not isinstance(module, dict):
+            continue
+        serial = normalize_serial(module.get("serial"))
+        raw_path = module.get("path")
+        if not serial or not raw_path:
+            continue
+        try:
+            address = _normalise_legacy_path(str(raw_path))
+        except AddressError:
+            continue
+        by_serial[serial] = address
+
+    result: list[str] = []
+    for bp_serial, slots in backplanes.items():
+        if not isinstance(slots, dict):
+            continue
+        info = slots.get("bp") if isinstance(slots.get("bp"), dict) else {}
+        size = info.get("size") or 0
+        chassis = _chassis_address(_normalise_serial_key(bp_serial), by_serial)
+        if chassis is None:
+            snapshot.warnings.append(
+                f"backplane {bp_serial} has no matching module; empty slots skipped"
+            )
+            continue
+        for slot in range(int(size)):
+            if slots.get(slot) is None:
+                result.append(f"{chassis}/bp/{slot}" if chassis else f"bp/{slot}")
+    return result
+
+
+def _normalise_serial_key(serial: object) -> str:
+    normalised = normalize_serial(serial)
+    return normalised or ""
+
+
+def _chassis_address(serial: str, by_serial: dict[str, str]) -> str | None:
+    address = by_serial.get(serial)
+    if address is None:
+        return None
+    parts = address.split("/")
+    if len(parts) >= 2 and parts[-2] == "bp":
+        return "/".join(parts[:-2])
+    return address
+
+
+def _nodes_for(observations: list[RawObservation]) -> list[RawNode]:
+    nodes: dict[str, str] = {"": "chassis"}
+    for observation in observations:
+        parts = observation.address.split("/") if observation.address else []
+        for index in range(2, len(parts) + 1, 2):
+            prefix = "/".join(parts[:index])
+            kind = "slot" if parts[index - 2] == "bp" else "segment"
+            nodes.setdefault(prefix, kind)
+    return [RawNode(address=address, kind=kind) for address, kind in sorted(nodes.items())]

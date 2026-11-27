@@ -60,6 +60,7 @@ def apply_scan(
     system_id: str,
     clock: HLC,
     author: str | None = None,
+    source: str = "scan",
 ) -> ApplySummary:
     summary = ApplySummary(scan_id=new_id())
     entry_point = result.stats.get("entry_point")
@@ -102,10 +103,15 @@ def apply_scan(
         devices: dict[str, str] = {}
         conflicts: list[tuple[str, dict[str, object]]] = []
 
-        for raw in result.observations:
-            if raw.kind != "present":
-                continue
-            identity = _resolve(raw, root=_identity_at(result, ""), conflicts=conflicts)
+        # Parents must be resolved before their children: a module without a
+        # serial is identified by its parent device key plus its slot.
+        ordered = sorted(
+            (raw for raw in result.observations if raw.kind == "present"),
+            key=lambda raw: len(raw.address.split("/")) if raw.address else 0,
+        )
+        for raw in ordered:
+            parent = _nearest_parent(raw.address, identities)
+            identity = _resolve(raw, parent=parent, conflicts=conflicts)
             if identity is None:
                 continue
             identities[raw.address] = identity
@@ -184,10 +190,16 @@ def apply_scan(
             if node_id is None:
                 continue
             summary.state_changes += _append_state(
-                conn, device_id, draft, clock=clock, scan_id=summary.scan_id
+                conn, device_id, draft, clock=clock, scan_id=summary.scan_id, source=source
             )
             summary.placement_changes += _append_placement(
-                conn, device_id, node_id, draft, clock=clock, scan_id=summary.scan_id
+                conn,
+                device_id,
+                node_id,
+                draft,
+                clock=clock,
+                scan_id=summary.scan_id,
+                source=source,
             )
 
         rebuild(conn)
@@ -195,45 +207,57 @@ def apply_scan(
     return summary
 
 
-def _identity_at(
-    result: ScanResult, address: str
-) -> DeviceIdentity | None:
-    raw = next((item for item in result.observations if item.address == address), None)
-    if raw is None or raw.kind != "present":
+def _parent_address(address: str) -> str | None:
+    """Parent of ``bp/5`` is the root, parent of ``bp/5/cnet/4`` is ``bp/5``."""
+    if not address:
         return None
+    parts = address.split("/")
+    if len(parts) < 2:
+        return None
+    return "/".join(parts[:-2])
+
+
+def _nearest_parent(
+    address: str, identities: dict[str, DeviceIdentity]
+) -> DeviceIdentity | None:
+    """Closest ancestor with a resolved device.
+
+    For a module in a remote chassis the immediate parent address is a segment
+    (``bp/2/cnet/6``) that holds no device; the identifying parent is the
+    adapter at ``bp/2``.
+    """
+    candidate = _parent_address(address)
+    while candidate is not None:
+        identity = identities.get(candidate)
+        if identity is not None:
+            return identity
+        candidate = _parent_address(candidate)
+    return None
+
+
+def _slot_of(address: str) -> int | None:
+    if not address.startswith("bp/"):
+        return None
+    tail = address.rsplit("/", 1)[-1]
     try:
-        return resolve_identity(
-            vendor=raw.attrs.get("vendor"),
-            product_code=raw.attrs.get("product_code"),
-            serial=raw.attrs.get("serial"),
-        )
-    except IdentityError:
+        return int(tail)
+    except ValueError:
         return None
 
 
 def _resolve(
     raw: RawObservation,
     *,
-    root: DeviceIdentity | None,
+    parent: DeviceIdentity | None,
     conflicts: list[tuple[str, dict[str, object]]],
 ) -> DeviceIdentity | None:
-    parent_key = root.key if root is not None else None
-    slot: int | str | None = None
-    if raw.address.startswith("bp/"):
-        try:
-            slot = int(raw.address.split("/", 1)[1])
-        except ValueError:
-            slot = None
-    elif raw.address == "":
-        slot = None
-
     try:
         return resolve_identity(
             vendor=raw.attrs.get("vendor"),
             product_code=raw.attrs.get("product_code"),
             serial=raw.attrs.get("serial"),
-            parent_key=parent_key,
-            slot=slot,
+            parent_key=parent.key if parent is not None else None,
+            slot=_slot_of(raw.address),
         )
     except IdentityError as exc:
         key = f"unresolved:{raw.address}"
@@ -253,6 +277,7 @@ def _append_state(
     *,
     clock: HLC,
     scan_id: str,
+    source: str,
 ) -> int:
     model = _text(draft.attrs.get("product_name"))
     major = draft.attrs.get("major")
@@ -280,7 +305,7 @@ def _append_state(
             model=model,
             firmware=firmware,
             status=status,
-            source="scan",
+            source=source,
             scan_id=scan_id,
         ),
     )
@@ -295,6 +320,7 @@ def _append_placement(
     *,
     clock: HLC,
     scan_id: str,
+    source: str,
 ) -> int:
     current = conn.execute(
         "SELECT location_id FROM proj_placement_current WHERE device_id = ?",
@@ -311,7 +337,7 @@ def _append_placement(
             valid_from=clock_physical(clock),
             location_id=node_id,
             life_status="in_service",
-            source="scan",
+            source=source,
             scan_id=scan_id,
         ),
     )

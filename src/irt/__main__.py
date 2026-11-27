@@ -95,6 +95,87 @@ def cmd_station(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_migrate(args: argparse.Namespace) -> int:
+    from irt.migrate.legacy import (
+        LegacyFormatError,
+        discover_snapshots,
+        load_snapshot,
+        migrate_comments,
+        migrate_snapshot,
+        parse_comments,
+    )
+
+    snapshots = discover_snapshots(Path(args.source))
+    if not snapshots:
+        print(f"no .data snapshots found in {args.source}", file=sys.stderr)
+        return 1
+
+    if args.dry_run:
+        for path in snapshots:
+            try:
+                snapshot = load_snapshot(path)
+            except LegacyFormatError as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            print(
+                f"{path.name}: system={snapshot.system_name!r} "
+                f"entry={snapshot.entry_point} modules={len(snapshot.modules)} "
+                f"empty={len(snapshot.empty_addresses)} taken_at={snapshot.taken_at}"
+            )
+            for warning in snapshot.warnings:
+                print(f"  ! {warning}")
+        return 0
+
+    settings = Settings.load()
+    db_path = _db_path(settings, args.path)
+    conn = connect(db_path)
+    migrate(conn)
+    now = int(time.time() * 1000)
+    station_id = f"legacy-{settings.station_id}"
+    ensure_station(conn, station_id, "legacy CIP_IRT", created_at=now)
+    rebuild(conn)
+
+    clock = load_clock(conn, station_id)
+    failed = False
+    for path in snapshots:
+        try:
+            snapshot = load_snapshot(path)
+        except LegacyFormatError as exc:
+            print(exc, file=sys.stderr)
+            failed = True
+            continue
+        report = migrate_snapshot(
+            conn,
+            snapshot,
+            station_id=station_id,
+            clock=clock,
+            author=settings.station_name,
+        )
+        print(
+            f"{path.name}: system={report.system_name!r} "
+            f"scan={report.scan_id} observations={report.observations} "
+            f"devices=+{report.devices_created}"
+        )
+        for warning in report.warnings:
+            print(f"  ! {warning}")
+
+    if args.comments:
+        matched, unmatched = migrate_comments(
+            conn,
+            parse_comments(Path(args.comments)),
+            station_id=station_id,
+            clock=clock,
+            author=settings.station_name,
+        )
+        print(f"comments: matched={matched} unmatched={len(unmatched)}")
+        for serial in unmatched:
+            print(f"  ? {serial}")
+
+    save_clock(conn, clock)
+    conn.close()
+    return 1 if failed else 0
+
+
 def _scan_transport():
     try:
         from irt.scan.cip import Pycomm3Transport
@@ -223,6 +304,15 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--max-slots", type=int, help="override the number of slots to probe")
     scan.add_argument("--path", help="database path override")
     scan.set_defaults(handler=cmd_scan)
+
+    migrate = sub.add_parser("migrate", help="import data from legacy applications")
+    migrate_sub = migrate.add_subparsers(dest="migrate_command", required=True)
+    cip_irt = migrate_sub.add_parser("cip-irt", help="import CIP_IRT snapshots")
+    cip_irt.add_argument("source", help="a .data file or a directory with them")
+    cip_irt.add_argument("--comments", help="path to the legacy comments.txt")
+    cip_irt.add_argument("--dry-run", action="store_true", help="parse and report only")
+    cip_irt.add_argument("--path", help="database path override")
+    cip_irt.set_defaults(handler=cmd_migrate)
     return parser
 
 

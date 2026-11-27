@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import pickle
+from pathlib import Path
+
+import pytest
+
+from irt.db.projections import rebuild
+from irt.db.repo import find_system_by_name
+from irt.migrate.legacy import (
+    LegacyFormatError,
+    discover_snapshots,
+    load_snapshot,
+    migrate_comments,
+    migrate_snapshot,
+    parse_comments,
+)
+
+
+def legacy_module(path: str, serial: str, *, name="1756-EN2T", product_code=28) -> dict:
+    return {
+        "vendor#": 1,
+        "product_type#": 12,
+        "product_code": product_code,
+        "major": 2,
+        "minor": 1,
+        "status": b"P5",
+        "serial": serial,
+        "product_name": name,
+        "vendor": "Rockwell Automation/Allen-Bradley",
+        "product_type": "Communications Adapter",
+        "rev": "2.1",
+        "path": path,
+        "system": "PlantA",
+    }
+
+
+def write_snapshot(path: Path, payload: dict) -> Path:
+    with path.open("wb") as handle:
+        pickle.dump(payload, handle)
+    return path
+
+
+@pytest.fixture
+def snapshot_path(tmp_path):
+    payload = {
+        "entry_point": {},
+        "module": {
+            "aaaa1111": legacy_module("10.0.0.1/bp/2/cnet/6/bp/0", "aaaa1111"),
+            "bbbb2222": legacy_module(
+                "10.0.0.1/bp/2/cnet/6/bp/1", "bbbb2222", name="1756-IB32"
+            ),
+        },
+        "bp": {},
+        "cn_nodes": [],
+    }
+    return write_snapshot(tmp_path / "PlantA.data", payload)
+
+
+def test_snapshot_is_parsed_into_relative_addresses(snapshot_path):
+    snapshot = load_snapshot(snapshot_path)
+
+    assert snapshot.system_name == "PlantA"
+    assert snapshot.entry_point == "10.0.0.1"
+    assert [module.address for module in snapshot.modules] == [
+        "bp/2/cnet/6/bp/0",
+        "bp/2/cnet/6/bp/1",
+    ]
+    assert snapshot.modules[0].attrs["serial"] == "aaaa1111"
+    assert snapshot.modules[0].attrs["status"] == "5035"
+
+
+def test_migration_creates_devices_and_is_idempotent(db, clock, snapshot_path):
+    snapshot = load_snapshot(snapshot_path)
+
+    first = migrate_snapshot(db, snapshot, station_id="legacy-x", clock=clock)
+    rebuild(db)
+
+    assert first.system_id is not None
+    assert first.observations == 2
+    assert first.devices_created == 2
+    assert db.execute("SELECT COUNT(*) FROM device").fetchone()[0] == 2
+    assert find_system_by_name(db, "PlantA") == first.system_id
+
+    second = migrate_snapshot(db, snapshot, station_id="legacy-x", clock=clock)
+    assert second.observations == 0
+    assert second.devices_created == 0
+    assert db.execute("SELECT COUNT(*) FROM scan").fetchone()[0] == 2
+    assert db.execute("SELECT COUNT(*) FROM device").fetchone()[0] == 2
+
+
+def test_legacy_source_is_recorded(db, clock, snapshot_path):
+    migrate_snapshot(db, load_snapshot(snapshot_path), station_id="legacy-x", clock=clock)
+
+    statuses = {row["status"] for row in db.execute("SELECT status FROM scan")}
+    sources = {row["source"] for row in db.execute("SELECT source FROM placement")}
+    assert statuses == {"legacy"}
+    assert sources == {"legacy"}
+
+
+def test_comments_are_matched_by_serial(db, clock, snapshot_path, tmp_path):
+    migrate_snapshot(db, load_snapshot(snapshot_path), station_id="legacy-x", clock=clock)
+    comments = tmp_path / "comments.txt"
+    comments.write_text(
+        "# legacy comments\n"
+        "aaaa1111\n"
+        "  first line\n"
+        "  second line\n"
+        "unknown99\n"
+        "  orphan\n",
+        encoding="utf-8",
+    )
+
+    matched, unmatched = migrate_comments(
+        db, parse_comments(comments), station_id="legacy-x", clock=clock
+    )
+
+    assert matched == 1
+    assert unmatched == ["unknown99"]
+    row = db.execute(
+        "SELECT value_json FROM proj_declared_latest WHERE field = 'comment'"
+    ).fetchone()
+    assert row["value_json"] == '"first line\\nsecond line"'
+
+
+def test_empty_slots_are_recovered_from_a_mapped_backplane(tmp_path):
+    payload = {
+        "entry_point": {},
+        "module": {"cccc3333": legacy_module("10.0.0.1/bp/2", "cccc3333")},
+        "bp": {"cccc3333": {0: None, 1: "dddd4444", "bp": {"size": 2}}},
+        "cn_nodes": [],
+    }
+    path = write_snapshot(tmp_path / "global.data", payload)
+
+    snapshot = load_snapshot(path)
+
+    assert "bp/0" in snapshot.empty_addresses
+    assert "bp/1" not in snapshot.empty_addresses
+
+
+def test_only_the_last_snapshot_per_system_is_discovered(tmp_path):
+    write_snapshot(tmp_path / "global.data", {"module": {}, "bp": {}})
+    write_snapshot(tmp_path / "PlantA.data", {"module": {}, "bp": {}})
+    (tmp_path / "prev").mkdir()
+    write_snapshot(tmp_path / "prev" / "PlantA.20241101.data", {"module": {}, "bp": {}})
+
+    assert [path.name for path in discover_snapshots(tmp_path)] == ["PlantA.data"]
+
+
+def test_unsafe_pickles_are_rejected(tmp_path):
+    path = tmp_path / "evil.data"
+    with path.open("wb") as handle:
+        pickle.dump({"module": Path("/tmp")}, handle)
+
+    with pytest.raises(LegacyFormatError):
+        load_snapshot(path)
+
+
+def test_unsupported_paths_are_reported(tmp_path):
+    path = write_snapshot(
+        tmp_path / "global.data",
+        {"module": {"x": legacy_module("10.0.0.1/bp/abc", "x")}, "bp": {}},
+    )
+    snapshot = load_snapshot(path)
+    assert snapshot.modules == []
+    assert snapshot.warnings

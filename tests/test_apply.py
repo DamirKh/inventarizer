@@ -158,6 +158,40 @@ def test_serial_less_module_gets_a_positional_identity(db, scan_env, clock):
     assert "p:v:1:1C:AA:1:1C" in keys
 
 
+def test_serial_less_module_uses_the_nearest_device_ancestor(db, scan_env, clock):
+    apply(
+        db,
+        scan_env,
+        clock,
+        make_result(
+            [
+                RawObservation(address="", kind="present", attrs=module("AA")),
+                RawObservation(address="bp/2", kind="present", attrs=module("BB")),
+            ]
+        ),
+    )
+
+    apply(
+        db,
+        scan_env,
+        clock,
+        make_result(
+            [
+                RawObservation(address="", kind="present", attrs=module("AA")),
+                RawObservation(address="bp/2", kind="present", attrs=module("BB")),
+                RawObservation(
+                    address="bp/2/cnet/6/bp/0",
+                    kind="present",
+                    attrs=module("", name="1794-IB32"),
+                ),
+            ]
+        ),
+    )
+
+    keys = {row["identity_key"] for row in db.execute("SELECT identity_key FROM device")}
+    assert "p:v:1:1C:BB:0:1C" in keys
+
+
 def test_unresolvable_identity_goes_to_the_conflict_queue(db, scan_env, clock):
     summary = apply(
         db,
