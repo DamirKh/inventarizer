@@ -99,21 +99,26 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     from irt.migrate.legacy import (
         LegacyFormatError,
         discover_snapshots,
+        load_main_config,
         load_snapshot,
         migrate_comments,
         migrate_snapshot,
         parse_comments,
     )
 
-    snapshots = discover_snapshots(Path(args.source))
+    source = Path(args.source).expanduser()
+    snapshots = discover_snapshots(source)
     if not snapshots:
         print(f"no .data snapshots found in {args.source}", file=sys.stderr)
         return 1
 
+    config_dir = source if source.is_dir() else source.parent
+    entry_points = load_main_config(config_dir / "main_prog.cfg")
+
     if args.dry_run:
         for path in snapshots:
             try:
-                snapshot = load_snapshot(path)
+                snapshot = load_snapshot(path, entry_point=entry_points.get(path.stem))
             except LegacyFormatError as exc:
                 print(exc, file=sys.stderr)
                 return 1
@@ -139,7 +144,7 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     failed = False
     for path in snapshots:
         try:
-            snapshot = load_snapshot(path)
+            snapshot = load_snapshot(path, entry_point=entry_points.get(path.stem))
         except LegacyFormatError as exc:
             print(exc, file=sys.stderr)
             failed = True

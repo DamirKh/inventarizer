@@ -108,7 +108,7 @@ def discover_snapshots(path: Path) -> list[Path]:
     return [item for item in files if item.name == "global.data"]
 
 
-def load_snapshot(path: Path) -> LegacySnapshot:
+def load_snapshot(path: Path, *, entry_point: str | None = None) -> LegacySnapshot:
     path = Path(path).expanduser()
     try:
         with path.open("rb") as handle:
@@ -124,15 +124,17 @@ def load_snapshot(path: Path) -> LegacySnapshot:
         raise LegacyFormatError(f"{path}: 'module' is not a dictionary")
 
     system_name = _detect_system_name(modules_raw, path)
-    entry_point = _detect_entry_point(modules_raw)
     snapshot = LegacySnapshot(
         source=path,
         system_name=system_name,
-        entry_point=entry_point,
+        entry_point=entry_point or _detect_entry_point(modules_raw),
         taken_at=int(path.stat().st_mtime * 1000),
     )
 
     addresses: dict[str, LegacyModule] = {}
+    empty_candidates: list[str] = []
+    backplanes_seen = 0
+
     for module in modules_raw.values():
         if not isinstance(module, dict):
             continue
@@ -140,26 +142,68 @@ def load_snapshot(path: Path) -> LegacySnapshot:
         if not raw_path:
             snapshot.warnings.append(f"module without path: {module.get('serial')!r}")
             continue
+
+        product_name = module.get("product_name")
+        product_type = module.get("product_type")
+
+        if product_type == "Backplane":
+            # A synthetic chassis object: not a device, but it tells us how
+            # many slots the chassis has and where those slots live.
+            backplanes_seen += 1
+            try:
+                chassis = _chassis_address(raw_path)
+            except AddressError as exc:
+                snapshot.warnings.append(f"unsupported backplane path {raw_path!r}: {exc}")
+                continue
+            size = module.get("size") or 0
+            for slot in range(int(size)):
+                empty_candidates.append(f"{chassis}/bp/{slot}" if chassis else f"bp/{slot}")
+            continue
+
         try:
             address = _normalise_legacy_path(str(raw_path))
         except AddressError as exc:
             snapshot.warnings.append(f"unsupported path {raw_path!r}: {exc}")
             continue
 
-        product_name = module.get("product_name")
         if product_name == "Empty slot":
-            snapshot.empty_addresses.append(address)
-            continue
-        if module.get("product_type") == "Backplane":
-            # A synthetic backplane pseudo-module is not a device.
+            empty_candidates.append(address)
             continue
 
         addresses[address] = LegacyModule(address=address, attrs=_module_attrs(module))
 
     snapshot.modules = sorted(addresses.values(), key=lambda item: item.address)
-    snapshot.empty_addresses.extend(_empty_slots_from_backplanes(payload, snapshot))
+    present = {module.address for module in snapshot.modules}
+    snapshot.empty_addresses = sorted(
+        {address for address in empty_candidates if address not in present}
+    )
+    if not backplanes_seen:
+        snapshot.empty_addresses.extend(_empty_slots_from_backplanes(payload, snapshot))
     snapshot.empty_addresses = sorted(set(snapshot.empty_addresses))
     return snapshot
+
+
+def load_main_config(path: Path) -> dict[str, str]:
+    """Read ``main_prog.cfg`` and return ``{system_name: entry_point}``."""
+    path = Path(path).expanduser()
+    if not path.exists():
+        return {}
+    try:
+        with path.open("rb") as handle:
+            payload = SafeUnpickler(handle).load()
+    except (OSError, pickle.UnpicklingError, EOFError):
+        return {}
+    if not isinstance(payload, list):
+        return {}
+    result: dict[str, str] = {}
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("system_name")
+        entry = item.get("entry_point")
+        if isinstance(name, str) and isinstance(entry, str) and entry:
+            result[name] = entry
+    return result
 
 
 def snapshot_to_scan(snapshot: LegacySnapshot, *, system_id: str) -> ScanResult:
@@ -306,6 +350,18 @@ def _normalise_legacy_path(raw: str) -> str:
     return normalize("/".join(parts))
 
 
+def _chassis_address(raw: str) -> str:
+    """Turn ``/bp/3/cnet/22/bp`` into ``bp/3/cnet/22`` and ``/bp`` into ``""``."""
+    parts = [part for part in raw.replace("\\", "/").split("/") if part and part != "."]
+    while parts and parts[0].lower() not in {"bp", "cnet"}:
+        parts.pop(0)
+    if parts and parts[-1].lower() == "bp":
+        parts.pop()
+    if not parts:
+        return ""
+    return normalize("/".join(parts))
+
+
 def _module_attrs(module: dict) -> dict[str, object]:
     return {
         "vendor": module.get("vendor#"),
@@ -393,7 +449,7 @@ def _empty_slots_from_backplanes(payload: dict, snapshot: LegacySnapshot) -> lis
             continue
         info = slots.get("bp") if isinstance(slots.get("bp"), dict) else {}
         size = info.get("size") or 0
-        chassis = _chassis_address(_normalise_serial_key(bp_serial), by_serial)
+        chassis = _chassis_for_serial(_normalise_serial_key(bp_serial), by_serial)
         if chassis is None:
             snapshot.warnings.append(
                 f"backplane {bp_serial} has no matching module; empty slots skipped"
@@ -410,7 +466,7 @@ def _normalise_serial_key(serial: object) -> str:
     return normalised or ""
 
 
-def _chassis_address(serial: str, by_serial: dict[str, str]) -> str | None:
+def _chassis_for_serial(serial: str, by_serial: dict[str, str]) -> str | None:
     address = by_serial.get(serial)
     if address is None:
         return None

@@ -164,3 +164,62 @@ def test_unsupported_paths_are_reported(tmp_path):
     snapshot = load_snapshot(path)
     assert snapshot.modules == []
     assert snapshot.warnings
+
+
+def test_backplane_pseudo_modules_produce_empty_slots(tmp_path):
+    backplane = {
+        "vendor#": None,
+        "product_type": "Backplane",
+        "product_code": None,
+        "major": 1,
+        "minor": 1,
+        "status": None,
+        "serial": "000930e7",
+        "product_name": "4 slots Backplane",
+        "path": "/bp",
+        "size": 4,
+    }
+    payload = {
+        "module": {
+            "P1/bp": backplane,
+            "P1/bp/1": legacy_module("P1/bp/1", "aaaa1111"),
+            "P1/bp/3": legacy_module("P1/bp/3", "bbbb2222"),
+        },
+        "bp": {},
+    }
+    snapshot = load_snapshot(write_snapshot(tmp_path / "P1.data", payload))
+
+    assert [module.address for module in snapshot.modules] == ["bp/1", "bp/3"]
+    assert snapshot.empty_addresses == ["bp/0", "bp/2"]
+
+
+def test_remote_backplane_path_maps_to_its_chassis(tmp_path):
+    backplane = {
+        "product_type": "Backplane",
+        "serial": "000930e8",
+        "product_name": "2 slots Backplane",
+        "path": "/bp/2/cnet/6/bp",
+        "size": 2,
+    }
+    payload = {"module": {"x": backplane}, "bp": {}}
+    snapshot = load_snapshot(write_snapshot(tmp_path / "P1.data", payload))
+
+    assert snapshot.empty_addresses == ["bp/2/cnet/6/bp/0", "bp/2/cnet/6/bp/1"]
+
+
+def test_main_config_gives_entry_points(tmp_path):
+    from irt.migrate.legacy import load_main_config
+
+    config = write_snapshot(
+        tmp_path / "main_prog.cfg",
+        [
+            {"system_name": "P0023EA", "entry_point": "11.110.35.1"},
+            {"system_name": "P0023HA", "entry_point": "11.110.36.1"},
+            {"system_name": "broken"},
+        ],
+    )
+
+    assert load_main_config(config) == {
+        "P0023EA": "11.110.35.1",
+        "P0023HA": "11.110.36.1",
+    }
