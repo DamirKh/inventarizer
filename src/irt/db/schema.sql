@@ -237,11 +237,13 @@ CREATE TABLE proj_device_current (
     source     TEXT NOT NULL
 ) STRICT;
 
--- UNIQUE(location_id) is the "one device per slot" invariant. It is enforced
--- while rebuilding: two active placements in one slot raise ProjectionConflict.
+-- Last known placement per device. location_id is intentionally not unique:
+-- when a module is replaced, the old device keeps its last known slot until a
+-- human moves it, so two devices may share it. Current occupancy is answered
+-- by proj_observed_current, not by this table.
 CREATE TABLE proj_placement_current (
     device_id   TEXT PRIMARY KEY,
-    location_id TEXT UNIQUE,
+    location_id TEXT,
     life_status TEXT NOT NULL,
     valid_from  INTEGER NOT NULL,
     hlc         TEXT NOT NULL,

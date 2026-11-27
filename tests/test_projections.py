@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import pytest
-
-from irt.db.projections import ProjectionConflict, declared_value, rebuild
+from irt.db.projections import declared_value, rebuild
 from irt.db.repo import (
     append_declared,
     append_device_state,
@@ -108,7 +106,7 @@ def test_device_current_uses_the_greatest_hlc(db, env):
     assert row["source"] == "scan"
 
 
-def test_two_devices_in_one_slot_are_rejected(db, env):
+def test_stale_placements_may_share_a_location(db, env):
     first, _ = make_device(db, env, serial="AA")
     second, _ = make_device(db, env, serial="BB")
     ensure_node(db, "nod-slot-0", kind="slot", address="bp/0", system_id=env.system,
@@ -137,8 +135,13 @@ def test_two_devices_in_one_slot_are_rejected(db, env):
         ),
     )
 
-    with pytest.raises(ProjectionConflict):
-        rebuild(db)
+    rebuild(db)
+
+    rows = db.execute(
+        "SELECT device_id, location_id FROM proj_placement_current "
+        "WHERE location_id = 'nod-slot-0'"
+    ).fetchall()
+    assert len(rows) == 2
 
 
 def test_a_device_moving_to_the_warehouse_frees_its_slot(db, env):

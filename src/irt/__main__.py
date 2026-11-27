@@ -24,6 +24,7 @@ from irt.db.connect import connect
 from irt.db.migrate import migrate, schema_version
 from irt.db.projections import rebuild
 from irt.db.repo import ensure_station, ensure_system_named
+from irt.domain.hlc import HLC
 
 COUNTED_TABLES = (
     "system",
@@ -99,6 +100,7 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     from irt.migrate.legacy import (
         LegacyFormatError,
         discover_snapshots,
+        legacy_scan_exists,
         load_main_config,
         load_snapshot,
         migrate_comments,
@@ -107,7 +109,7 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     )
 
     source = Path(args.source).expanduser()
-    snapshots = discover_snapshots(source)
+    snapshots = discover_snapshots(source, include_prev=args.with_history)
     if not snapshots:
         print(f"no .data snapshots found in {args.source}", file=sys.stderr)
         return 1
@@ -118,7 +120,9 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     if args.dry_run:
         for path in snapshots:
             try:
-                snapshot = load_snapshot(path, entry_point=entry_points.get(path.stem))
+                snapshot = load_snapshot(
+                    path, entry_point=entry_points.get(path.stem.split(".", 1)[0])
+                )
             except LegacyFormatError as exc:
                 print(exc, file=sys.stderr)
                 return 1
@@ -140,43 +144,61 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     ensure_station(conn, station_id, "legacy CIP_IRT", created_at=now)
     rebuild(conn)
 
-    clock = load_clock(conn, station_id)
+    scan_clock = HLC(station_id)
+    naming_clock = HLC(settings.station_id)
     failed = False
+    imported = skipped = 0
     for path in snapshots:
         try:
-            snapshot = load_snapshot(path, entry_point=entry_points.get(path.stem))
+            snapshot = load_snapshot(
+                    path, entry_point=entry_points.get(path.stem.split(".", 1)[0])
+                )
         except LegacyFormatError as exc:
             print(exc, file=sys.stderr)
             failed = True
+            continue
+        system_id = ensure_system_named(
+            conn,
+            snapshot.system_name,
+            entry_point=snapshot.entry_point,
+            station_id=station_id,
+            hlc=naming_clock.now(),
+            created_at=snapshot.taken_at or now,
+            author=settings.station_name,
+        )
+        if legacy_scan_exists(conn, system_id, path.name):
+            skipped += 1
             continue
         report = migrate_snapshot(
             conn,
             snapshot,
             station_id=station_id,
-            clock=clock,
+            clock=scan_clock,
             author=settings.station_name,
+            system_id=system_id,
+            refresh_projections=False,
         )
-        print(
-            f"{path.name}: system={report.system_name!r} "
-            f"scan={report.scan_id} observations={report.observations} "
-            f"devices=+{report.devices_created}"
-        )
+        imported += 1
+        if imported % 100 == 0:
+            print(f"  ... {imported} snapshots imported", file=sys.stderr)
         for warning in report.warnings:
             print(f"  ! {warning}")
+
+    rebuild(conn)
+    print(f"snapshots: imported={imported} skipped={skipped}")
 
     if args.comments:
         matched, unmatched = migrate_comments(
             conn,
             parse_comments(Path(args.comments)),
             station_id=station_id,
-            clock=clock,
+            clock=naming_clock,
             author=settings.station_name,
         )
         print(f"comments: matched={matched} unmatched={len(unmatched)}")
         for serial in unmatched:
             print(f"  ? {serial}")
 
-    save_clock(conn, clock)
     conn.close()
     return 1 if failed else 0
 
@@ -331,6 +353,11 @@ def build_parser() -> argparse.ArgumentParser:
     cip_irt = migrate_sub.add_parser("cip-irt", help="import CIP_IRT snapshots")
     cip_irt.add_argument("source", help="a .data file or a directory with them")
     cip_irt.add_argument("--comments", help="path to the legacy comments.txt")
+    cip_irt.add_argument(
+        "--with-history",
+        action="store_true",
+        help="also import every snapshot from prev/ (chronological)",
+    )
     cip_irt.add_argument("--dry-run", action="store_true", help="parse and report only")
     cip_irt.add_argument("--path", help="database path override")
     cip_irt.set_defaults(handler=cmd_migrate)

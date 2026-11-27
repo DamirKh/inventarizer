@@ -17,10 +17,12 @@ Design notes:
 
 from __future__ import annotations
 
+import json
 import pickle
 import re
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from irt.db.apply import apply_scan, clock_physical
@@ -34,7 +36,8 @@ from irt.scan.address import AddressError, normalize
 from irt.scan.base import RawNode, RawObservation, ScanResult
 
 IP_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
-TIME_SUFFIX_RE = re.compile(r"\.\d{8}T?\d*$")
+TIME_SUFFIX_RE = re.compile(r"\.\d{8}(?:[T_]\d{2,6})?$")
+SNAPSHOT_STAMP_RE = re.compile(r"\.(\d{8})_(\d{2})(\d{2})(\d{2})?$")
 
 _ALLOWED_GLOBALS = {
     "dict",
@@ -95,20 +98,48 @@ class MigrationReport:
     warnings: list[str] = field(default_factory=list)
 
 
-def discover_snapshots(path: Path) -> list[Path]:
-    """Return the last snapshot per system, ignoring ``prev/`` as requested."""
+def discover_snapshots(path: Path, *, include_prev: bool = False) -> list[Path]:
+    """Return the last snapshot per system and, optionally, the prev/ history."""
     path = Path(path).expanduser()
     if path.is_file():
         return [path]
 
     files = sorted(item for item in path.glob("*.data") if item.is_file())
     per_system = [item for item in files if item.name != "global.data"]
-    if per_system:
-        return per_system
-    return [item for item in files if item.name == "global.data"]
+    latest = per_system or [item for item in files if item.name == "global.data"]
+    if not include_prev:
+        return latest
+
+    prev_dir = path / "prev"
+    if not prev_dir.is_dir():
+        return latest
+    history = sorted(
+        (item for item in prev_dir.glob("*.data") if item.is_file()),
+        key=snapshot_timestamp,
+    )
+    return history + latest
 
 
-def load_snapshot(path: Path, *, entry_point: str | None = None) -> LegacySnapshot:
+def snapshot_timestamp(path: Path) -> int:
+    """Scan time from the file name (``System.20241016_0454.data``), else mtime."""
+    match = SNAPSHOT_STAMP_RE.search(path.stem)
+    if match:
+        date, hour, minute, second = match.groups()
+        text = f"{date}{hour}{minute}{second or '00'}"
+        moment = datetime.strptime(text, "%Y%m%d%H%M%S").replace(tzinfo=UTC)
+        return int(moment.timestamp() * 1000)
+    try:
+        return int(path.stat().st_mtime * 1000)
+    except OSError:
+        return 0
+
+
+def load_snapshot(
+    path: Path,
+    *,
+    entry_point: str | None = None,
+    taken_at: int | None = None,
+) -> LegacySnapshot:
     path = Path(path).expanduser()
     try:
         with path.open("rb") as handle:
@@ -128,7 +159,7 @@ def load_snapshot(path: Path, *, entry_point: str | None = None) -> LegacySnapsh
         source=path,
         system_name=system_name,
         entry_point=entry_point or _detect_entry_point(modules_raw),
-        taken_at=int(path.stat().st_mtime * 1000),
+        taken_at=taken_at if taken_at is not None else snapshot_timestamp(path),
     )
 
     addresses: dict[str, LegacyModule] = {}
@@ -155,8 +186,8 @@ def load_snapshot(path: Path, *, entry_point: str | None = None) -> LegacySnapsh
             except AddressError as exc:
                 snapshot.warnings.append(f"unsupported backplane path {raw_path!r}: {exc}")
                 continue
-            size = module.get("size") or 0
-            for slot in range(int(size)):
+            size = _safe_size(module.get("size"))
+            for slot in range(size):
                 empty_candidates.append(f"{chassis}/bp/{slot}" if chassis else f"bp/{slot}")
             continue
 
@@ -238,24 +269,29 @@ def migrate_snapshot(
     station_id: str,
     clock: HLC,
     author: str = "migration",
+    system_id: str | None = None,
+    naming_hlc: str | None = None,
+    refresh_projections: bool = True,
 ) -> MigrationReport:
     report = MigrationReport(source=snapshot.source, system_name=snapshot.system_name)
     report.warnings = list(snapshot.warnings)
 
     now = snapshot.taken_at or 0
     ensure_station(conn, station_id, "legacy CIP_IRT", created_at=now)
-    rebuild(conn)
-    system_id = ensure_system_named(
-        conn,
-        snapshot.system_name,
-        entry_point=snapshot.entry_point,
-        station_id=station_id,
-        hlc=clock.now(),
-        created_at=now,
-        author=author,
-    )
+    if system_id is None:
+        # Naming is a decision, not a historical fact: use its own clock so the
+        # scan clock stays at the snapshot's timestamp.
+        name_clock = HLC(station_id)
+        system_id = ensure_system_named(
+            conn,
+            snapshot.system_name,
+            entry_point=snapshot.entry_point,
+            station_id=station_id,
+            hlc=naming_hlc or name_clock.now(),
+            created_at=now,
+            author=author,
+        )
     report.system_id = system_id
-    rebuild(conn)
 
     result = snapshot_to_scan(snapshot, system_id=system_id)
     summary = apply_scan(
@@ -266,13 +302,33 @@ def migrate_snapshot(
         clock=clock,
         author=author,
         source="legacy",
+        event_time=snapshot.taken_at,
+        refresh_projections=refresh_projections,
     )
     report.scan_id = summary.scan_id
     report.observations = summary.observations
     report.devices_created = summary.devices_created
 
-    rebuild(conn)
+    if refresh_projections:
+        rebuild(conn)
     return report
+
+
+def legacy_scan_exists(
+    conn: sqlite3.Connection, system_id: str, filename: str
+) -> bool:
+    """An imported snapshot is identified by its source file name."""
+    rows = conn.execute(
+        "SELECT stats_json FROM scan WHERE system_id = ?", (system_id,)
+    ).fetchall()
+    for row in rows:
+        try:
+            stats = json.loads(row["stats_json"] or "{}")
+        except json.JSONDecodeError:
+            continue
+        if stats.get("file") == filename:
+            return True
+    return False
 
 
 def migrate_comments(
@@ -375,6 +431,13 @@ def _module_attrs(module: dict) -> dict[str, object]:
     }
 
 
+def _safe_size(value: object) -> int:
+    try:
+        return max(0, int(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
 def _status_hex(value: object) -> str | None:
     if value is None:
         return None
@@ -448,14 +511,14 @@ def _empty_slots_from_backplanes(payload: dict, snapshot: LegacySnapshot) -> lis
         if not isinstance(slots, dict):
             continue
         info = slots.get("bp") if isinstance(slots.get("bp"), dict) else {}
-        size = info.get("size") or 0
+        size = _safe_size(info.get("size"))
         chassis = _chassis_for_serial(_normalise_serial_key(bp_serial), by_serial)
         if chassis is None:
             snapshot.warnings.append(
                 f"backplane {bp_serial} has no matching module; empty slots skipped"
             )
             continue
-        for slot in range(int(size)):
+        for slot in range(size):
             if slots.get(slot) is None:
                 result.append(f"{chassis}/bp/{slot}" if chassis else f"bp/{slot}")
     return result

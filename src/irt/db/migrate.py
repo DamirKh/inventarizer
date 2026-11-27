@@ -62,8 +62,31 @@ def _migration_v1(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_v2(conn: sqlite3.Connection) -> None:
+    """Placements describe last known location; two devices may share a slot."""
+    conn.executescript(
+        """
+        CREATE TABLE proj_placement_current_v2 (
+            device_id   TEXT PRIMARY KEY,
+            location_id TEXT,
+            life_status TEXT NOT NULL,
+            valid_from  INTEGER NOT NULL,
+            hlc         TEXT NOT NULL,
+            source      TEXT NOT NULL
+        ) STRICT;
+        INSERT INTO proj_placement_current_v2
+            (device_id, location_id, life_status, valid_from, hlc, source)
+        SELECT device_id, location_id, life_status, valid_from, hlc, source
+        FROM proj_placement_current;
+        DROP TABLE proj_placement_current;
+        ALTER TABLE proj_placement_current_v2 RENAME TO proj_placement_current;
+        """
+    )
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
+    2: _migration_v2,
 }
 
 

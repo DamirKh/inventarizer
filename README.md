@@ -47,6 +47,7 @@ irt scan --entry IP --system "PlantA"   # просканировать шасс�
 irt scan --entry IP --dry-run           # только показать, что найдено
 irt migrate cip-irt PATH                # импорт старого CIP_IRT (файл или каталог)
 irt migrate cip-irt PATH --dry-run      # разобрать и показать, без записи
+irt migrate cip-irt PATH --with-history # вместе со всеми снимками из prev/
 irt gui                                 # окно приложения
 ```
 

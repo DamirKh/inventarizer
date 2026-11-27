@@ -61,6 +61,8 @@ def apply_scan(
     clock: HLC,
     author: str | None = None,
     source: str = "scan",
+    event_time: int | None = None,
+    refresh_projections: bool = True,
 ) -> ApplySummary:
     summary = ApplySummary(scan_id=new_id())
     entry_point = result.stats.get("entry_point")
@@ -76,8 +78,11 @@ def apply_scan(
         stats=result.stats,
     )
 
+    cutoff = clock.last
+
     with transaction(conn):
-        rebuild(conn)
+        if refresh_projections:
+            rebuild(conn)
 
         root_node = get_or_create_node(
             conn,
@@ -148,10 +153,13 @@ def apply_scan(
             attrs_hash = json_hash(attrs)
             previous = conn.execute(
                 """
-                SELECT kind, attrs_hash FROM proj_observed_current
+                SELECT kind, attrs_hash FROM observation
                 WHERE system_id = ? AND address = ?
+                  AND (? IS NULL OR hlc <= ?)
+                ORDER BY hlc DESC, station_id DESC
+                LIMIT 1
                 """,
-                (system_id, raw.address),
+                (system_id, raw.address, cutoff, cutoff),
             ).fetchone()
             if previous is not None and previous["kind"] == raw.kind and (
                 previous["attrs_hash"] == attrs_hash
@@ -170,7 +178,9 @@ def apply_scan(
                 )
             )
 
-        summary.observations = record_scan(conn, scan, drafts, clock=clock)
+        summary.observations = record_scan(
+            conn, scan, drafts, clock=clock, event_time=event_time
+        )
 
         for device_key, candidates in conflicts:
             record_identity_conflict(
@@ -190,7 +200,14 @@ def apply_scan(
             if node_id is None:
                 continue
             summary.state_changes += _append_state(
-                conn, device_id, draft, clock=clock, scan_id=summary.scan_id, source=source
+                conn,
+                device_id,
+                draft,
+                clock=clock,
+                scan_id=summary.scan_id,
+                source=source,
+                event_time=event_time,
+                cutoff=cutoff,
             )
             summary.placement_changes += _append_placement(
                 conn,
@@ -200,9 +217,12 @@ def apply_scan(
                 clock=clock,
                 scan_id=summary.scan_id,
                 source=source,
+                event_time=event_time,
+                cutoff=cutoff,
             )
 
-        rebuild(conn)
+        if refresh_projections:
+            rebuild(conn)
 
     return summary
 
@@ -278,6 +298,8 @@ def _append_state(
     clock: HLC,
     scan_id: str,
     source: str,
+    event_time: int | None = None,
+    cutoff: str | None = None,
 ) -> int:
     model = _text(draft.attrs.get("product_name"))
     major = draft.attrs.get("major")
@@ -286,8 +308,14 @@ def _append_state(
     status = _text(draft.attrs.get("status"))
 
     current = conn.execute(
-        "SELECT model, firmware, status FROM proj_device_current WHERE device_id = ?",
-        (device_id,),
+        """
+        SELECT model, firmware, status FROM device_state
+        WHERE device_id = ?
+          AND (? IS NULL OR hlc <= ?)
+        ORDER BY hlc DESC
+        LIMIT 1
+        """,
+        (device_id, cutoff, cutoff),
     ).fetchone()
     if current is not None and (
         current["model"] == model
@@ -300,7 +328,7 @@ def _append_state(
         conn,
         DeviceStateRecord(
             device_id=device_id,
-            hlc=clock.now(),
+            hlc=clock.now(event_time),
             valid_from=clock_physical(clock),
             model=model,
             firmware=firmware,
@@ -321,10 +349,18 @@ def _append_placement(
     clock: HLC,
     scan_id: str,
     source: str,
+    event_time: int | None = None,
+    cutoff: str | None = None,
 ) -> int:
     current = conn.execute(
-        "SELECT location_id FROM proj_placement_current WHERE device_id = ?",
-        (device_id,),
+        """
+        SELECT location_id FROM placement
+        WHERE device_id = ?
+          AND (? IS NULL OR hlc <= ?)
+        ORDER BY hlc DESC
+        LIMIT 1
+        """,
+        (device_id, cutoff, cutoff),
     ).fetchone()
     if current is not None and current["location_id"] == node_id:
         return 0
@@ -333,7 +369,7 @@ def _append_placement(
         conn,
         PlacementRecord(
             device_id=device_id,
-            hlc=clock.now(),
+            hlc=clock.now(event_time),
             valid_from=clock_physical(clock),
             location_id=node_id,
             life_status="in_service",

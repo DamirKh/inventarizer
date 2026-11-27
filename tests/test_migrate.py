@@ -223,3 +223,45 @@ def test_main_config_gives_entry_points(tmp_path):
         "P0023EA": "11.110.35.1",
         "P0023HA": "11.110.36.1",
     }
+
+
+def test_historical_snapshots_do_not_duplicate_unchanged_state(db, tmp_path):
+    from irt.domain.hlc import HLC, encode
+
+    payload = {
+        "module": {"x": legacy_module("10.0.0.1/bp/2", "aaaa1111")},
+        "bp": {},
+    }
+    first = load_snapshot(
+        write_snapshot(tmp_path / "P1.20240101_0000.data", payload), taken_at=1_000
+    )
+    second = load_snapshot(
+        write_snapshot(tmp_path / "P1.20240102_0000.data", payload), taken_at=2_000
+    )
+
+    clock = HLC("legacy-x")
+    migrate_snapshot(
+        db, first, station_id="legacy-x", clock=clock, refresh_projections=False
+    )
+    migrate_snapshot(
+        db, second, station_id="legacy-x", clock=clock, refresh_projections=False
+    )
+
+    assert db.execute("SELECT COUNT(*) FROM device_state").fetchone()[0] == 1
+    assert db.execute("SELECT COUNT(*) FROM placement").fetchone()[0] == 1
+    hlcs = [row["hlc"] for row in db.execute("SELECT hlc FROM observation ORDER BY hlc")]
+    assert len(hlcs) == 1
+    assert hlcs[0].startswith(encode(1_000, 0)[:15])
+
+
+def test_prev_snapshots_are_discovered_in_chronological_order(tmp_path):
+    write_snapshot(tmp_path / "P1.data", {"module": {}, "bp": {}})
+    (tmp_path / "prev").mkdir()
+    late = write_snapshot(tmp_path / "prev" / "P1.20240201_1200.data", {"module": {}, "bp": {}})
+    early = write_snapshot(tmp_path / "prev" / "P1.20240101_0800.data", {"module": {}, "bp": {}})
+
+    found = discover_snapshots(tmp_path, include_prev=True)
+
+    assert found[0] == early
+    assert found[1] == late
+    assert found[-1].name == "P1.data"

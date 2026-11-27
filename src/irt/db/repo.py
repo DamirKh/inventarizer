@@ -133,11 +133,13 @@ def record_scan(
     *,
     clock: HLC,
     observed_at: int | None = None,
+    event_time: int | None = None,
 ) -> int:
     """Append a scan header and its delta observations.
 
     The caller decides on the transaction; ``irt.db.apply.apply_scan`` wraps
     the whole scan in one so that a failure never leaves a half-applied scan.
+    ``event_time`` overrides the wall clock for imported historical data.
     """
     drafts = list(observations)
     moment = observed_at if observed_at is not None else scan.finished_at
@@ -163,7 +165,9 @@ def record_scan(
         ),
     )
     for draft in drafts:
-        record = _observation_record(scan, draft, clock=clock, observed_at=moment)
+        record = _observation_record(
+            scan, draft, clock=clock, observed_at=moment, event_time=event_time
+        )
         conn.execute(
             """
             INSERT INTO observation
@@ -196,6 +200,7 @@ def _observation_record(
     *,
     clock: HLC,
     observed_at: int,
+    event_time: int | None = None,
 ) -> ObservationRecord:
     attrs = dict(draft.attrs)
     return ObservationRecord(
@@ -204,7 +209,7 @@ def _observation_record(
         station_id=scan.station_id,
         system_id=scan.system_id,
         observed_at=observed_at,
-        hlc=clock.now(),
+        hlc=clock.now(event_time),
         address=draft.address,
         node_id=draft.node_id,
         device_key=draft.device_key,
@@ -358,11 +363,13 @@ def record_identity_conflict(
 
 
 def find_system_by_name(conn: sqlite3.Connection, name: str) -> str | None:
-    """Resolve a human-facing system name through the declared projection."""
+    """Resolve a human-facing system name through declared events."""
     row = conn.execute(
         """
-        SELECT entity_id FROM proj_declared_latest
+        SELECT entity_id FROM declared
         WHERE entity_type = 'system' AND field = 'name' AND value_json = ?
+        ORDER BY hlc DESC, station_id DESC
+        LIMIT 1
         """,
         (canonical_json(name),),
     ).fetchone()

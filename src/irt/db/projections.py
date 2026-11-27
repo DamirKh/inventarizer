@@ -18,11 +18,6 @@ import sqlite3
 
 from irt.db.connect import transaction
 
-
-class ProjectionConflict(RuntimeError):
-    """Raised when events contradict a uniqueness invariant."""
-
-
 _OBSERVED_CURRENT_SQL = """
 INSERT INTO proj_observed_current
     (system_id, address, node_id, device_key, device_id, kind,
@@ -93,13 +88,7 @@ def rebuild(conn: sqlite3.Connection) -> None:
         conn.execute(_OBSERVED_CURRENT_SQL)
         conn.execute(_DEVICE_CURRENT_SQL)
         conn.execute(_DECLARED_LATEST_SQL)
-        try:
-            conn.execute(_PLACEMENT_CURRENT_SQL)
-        except sqlite3.IntegrityError as exc:
-            raise ProjectionConflict(
-                "two active placements share one location; resolve the conflict "
-                "before rebuilding projections"
-            ) from exc
+        conn.execute(_PLACEMENT_CURRENT_SQL)
 
 
 def declared_value(conn: sqlite3.Connection, entity_type: str, entity_id: str, field: str):
