@@ -7,7 +7,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QHeaderView
 
 from irt.config import Settings
 from irt.db.apply import apply_scan
@@ -17,6 +17,7 @@ from irt.db.repo import ensure_station, ensure_system
 from irt.domain.models import ChassisRecord
 from irt.scan.base import RawNode, RawObservation, ScanResult
 from irt.ui.main_window import MainWindow
+from irt.ui.model import COLUMNS
 
 
 @pytest.fixture
@@ -87,3 +88,20 @@ def test_search_filters_rows(window):
     assert window.proxy.rowCount() == 1
     window.search.setText("no-such-device")
     assert window.proxy.rowCount() == 0
+
+
+def test_status_column_reads_the_device_status(window):
+    index = COLUMNS.index("status")
+    assert window.model.data(window.model.index(0, index)) == "00"
+
+
+def test_type_column_stays_resizable(window):
+    header = window.table.horizontalHeader()
+    assert (
+        header.sectionResizeMode(COLUMNS.index("kind"))
+        == QHeaderView.ResizeMode.Interactive
+    )
+    assert (
+        header.sectionResizeMode(COLUMNS.index("model"))
+        == QHeaderView.ResizeMode.Stretch
+    )

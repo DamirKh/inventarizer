@@ -285,8 +285,11 @@ class MainWindow(QMainWindow):
         self.model.system_name = self._system_names.get(self._system_id or "", "")
         self.model.set_rows(self._composition(), self._node_prefix, exact=exact)
         self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.Stretch
+        header = self.table.horizontalHeader()
+        for index in range(self.model.columnCount()):
+            header.setSectionResizeMode(index, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(
+            COLUMNS.index("model"), QHeaderView.ResizeMode.Stretch
         )
 
     def _restore_selection(self, system_id: str | None) -> None:

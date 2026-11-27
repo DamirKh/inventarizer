@@ -77,6 +77,8 @@ class CompositionModel(QAbstractTableModel):
         if column == "size":
             size = row.get("size")
             return str(size) if size else ""
+        if column == "status":
+            return str(row.get("device_status") or "")
         if column == "model":
             value = row.get("model")
             if value:
