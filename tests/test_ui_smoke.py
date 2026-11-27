@@ -70,7 +70,7 @@ def window(tmp_path):
 def test_window_shows_the_system_and_its_devices(window):
     assert window.windowTitle()
     assert window.tree.topLevelItemCount() == 1
-    assert window.model.rowCount() == 1
+    assert window.model.rowCount() == 2
     chassis = window.tree.topLevelItem(0).child(0)
     assert "4" in chassis.text(1)
     assert "S/N 000930e7" in chassis.text(1)
@@ -79,7 +79,7 @@ def test_window_shows_the_system_and_its_devices(window):
 def test_language_switch_reloads_the_model(window):
     window.lang_combo.setCurrentIndex(window.lang_combo.findData("en"))
     assert window.windowTitle() == "Inventarizer"
-    assert window.model.rowCount() == 1
+    assert window.model.rowCount() == 2
 
 
 def test_search_filters_rows(window):

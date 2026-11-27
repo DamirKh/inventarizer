@@ -146,6 +146,69 @@ def scan_history(
     ).fetchall()
 
 
+def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
+    """Modules and chassis as one list of assets for the table."""
+    modules = conn.execute(
+        """
+        SELECT o.address,
+               'module'          AS kind,
+               o.kind            AS observed_kind,
+               o.node_id,
+               o.device_key,
+               o.device_id,
+               d.vendor,
+               d.product_code,
+               d.serial,
+               d.is_synthetic,
+               c.model,
+               c.firmware,
+               c.hw_rev,
+               c.status          AS device_status,
+               c.size,
+               o.attrs_json,
+               o.observed_at,
+               o.hlc,
+               o.scan_id
+        FROM proj_observed_current o
+        LEFT JOIN device d ON d.device_id = o.device_id
+        LEFT JOIN v_device_state_current c ON c.device_id = o.device_id
+        WHERE o.system_id = ?
+        """,
+        (system_id,),
+    ).fetchall()
+    chassis = conn.execute(
+        """
+        SELECT ch.address,
+               'chassis'         AS kind,
+               'present'         AS observed_kind,
+               NULL              AS node_id,
+               NULL              AS device_key,
+               ch.device_id,
+               d.vendor,
+               d.product_code,
+               d.serial,
+               d.is_synthetic,
+               COALESCE(c.model, e.catalog) AS model,
+               NULL              AS firmware,
+               c.hw_rev,
+               c.status          AS device_status,
+               ch.size,
+               '{}'              AS attrs_json,
+               ch.observed_at,
+               ch.hlc,
+               ch.scan_id
+        FROM v_chassis_current ch
+        LEFT JOIN device d ON d.device_id = ch.device_id
+        LEFT JOIN v_device_state_current c ON c.device_id = ch.device_id
+        LEFT JOIN v_latest_expectation e
+               ON e.system_id = ch.system_id AND e.address = ch.address
+        WHERE ch.system_id = ?
+        """,
+        (system_id,),
+    ).fetchall()
+    return [dict(row) for row in (*modules, *chassis)]
+
+
 def display_composition(rows) -> list[dict]:
     """Move the entry adapter from the abstract root address to its real slot.
 
@@ -157,7 +220,7 @@ def display_composition(rows) -> list[dict]:
     occupied = {item["address"] for item in items if item["address"]}
     result: list[dict] = []
     for item in items:
-        if item["address"]:
+        if item["address"] or item.get("kind", "module") != "module":
             result.append(item)
             continue
         attrs = _load_attrs(item.get("attrs_json"))

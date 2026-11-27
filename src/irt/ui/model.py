@@ -15,7 +15,7 @@ from PyQt6.QtCore import (
 
 from irt.ui.i18n import tr
 
-COLUMNS = ("address", "model", "serial", "firmware", "status", "vendor", "seen")
+COLUMNS = ("address", "kind", "model", "serial", "size", "firmware", "status", "vendor", "seen")
 _NO_INDEX = QModelIndex()
 
 
@@ -23,6 +23,7 @@ class CompositionModel(QAbstractTableModel):
     def __init__(self, language: str, parent=None) -> None:
         super().__init__(parent)
         self.language = language
+        self.system_name = ""
         self._rows: list[dict[str, Any]] = []
 
     # -- data ---------------------------------------------------------------
@@ -67,11 +68,22 @@ class CompositionModel(QAbstractTableModel):
         column = COLUMNS[index.column()]
         if column == "seen":
             return _format_time(row.get("observed_at"))
-        if column in ("model", "firmware"):
-            value = row.get(column)
-            if not value and column == "model":
-                return _kind_label(self.language, row.get("observed_kind"))
-            return value or ""
+        if column == "kind":
+            return tr(self.language, row.get("kind") or "module")
+        if column == "address" and row.get("kind") == "chassis" and not row.get("address"):
+            return self.system_name
+        if column == "firmware" and row.get("kind") == "chassis":
+            return row.get("hw_rev") or ""
+        if column == "size":
+            size = row.get("size")
+            return str(size) if size else ""
+        if column == "model":
+            value = row.get("model")
+            if value:
+                return value
+            if row.get("kind") == "chassis":
+                return ""
+            return _kind_label(self.language, row.get("observed_kind"))
         return str(row.get(column) or "")
 
 
@@ -96,7 +108,7 @@ def _kind_label(language: str, kind: str | None) -> str:
 class SearchProxy(QSortFilterProxyModel):
     """Case-insensitive search over the visible composition fields."""
 
-    _FIELDS = ("address", "model", "serial", "firmware", "status", "vendor")
+    _FIELDS = ("address", "kind", "model", "serial", "firmware", "status", "vendor")
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)

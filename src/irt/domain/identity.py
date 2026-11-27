@@ -89,11 +89,43 @@ def positional_key(parent_key: str, slot: object, product_code: object) -> str:
     return f"p:{parent_key}:{slot}:{code}"
 
 
+def chassis_key(serial: object) -> str:
+    """Identity of a chassis with a real backplane serial number."""
+    serial_no = normalize_serial(serial)
+    if serial_no is None:
+        raise IdentityError("a chassis identity requires a serial number")
+    return f"c:{serial_no}"
+
+
 def virtual_backplane_key(adapter_key: str) -> str:
     """Identity of the synthetic backplane of an adapter that cannot report one."""
     if not adapter_key:
         raise IdentityError("a virtual backplane requires its adapter key")
     return f"p:{adapter_key}:bp:-"
+
+
+def resolve_chassis_identity(
+    *, serial: object = None, adapter_key: str | None = None
+) -> DeviceIdentity:
+    """Chassis identities live in their own namespace because a backplane is
+    not a module: it has a serial and a size, but no vendor or product code."""
+    serial_no = normalize_serial(serial)
+    if serial_no is not None:
+        return DeviceIdentity(
+            key=chassis_key(serial_no),
+            vendor=None,
+            product_code=None,
+            serial=serial_no,
+            is_synthetic=False,
+        )
+    key = virtual_backplane_key(adapter_key or "")
+    return DeviceIdentity(
+        key=key,
+        vendor=None,
+        product_code=None,
+        serial=None,
+        is_synthetic=True,
+    )
 
 
 def resolve_identity(

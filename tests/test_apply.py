@@ -282,5 +282,21 @@ def test_chassis_facts_are_recorded_once_per_change(db, scan_env, clock):
     assert len(rows) == 1
     assert rows[0]["size"] == 10
     assert rows[0]["serial"] == "000930e7"
+    assert rows[0]["device_id"]
     current = db.execute("SELECT * FROM v_chassis_current").fetchone()
     assert current["address"] == ""
+
+    device = db.execute(
+        "SELECT kind, serial FROM device WHERE identity_key = 'c:000930E7'"
+    ).fetchone()
+    assert device["kind"] == "chassis"
+    assert device["serial"] == "000930E7"
+    state = db.execute(
+        "SELECT size, hw_rev FROM device_state WHERE device_id = ?",
+        (rows[0]["device_id"],),
+    ).fetchone()
+    assert state["size"] == 10
+    assert state["hw_rev"] == "1.1"
+    assert db.execute(
+        "SELECT COUNT(*) FROM placement WHERE device_id = ?", (rows[0]["device_id"],)
+    ).fetchone()[0] == 1

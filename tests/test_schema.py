@@ -13,9 +13,9 @@ def table_names(conn) -> set[str]:
 
 
 def test_migrate_is_idempotent(db):
-    assert schema_version(db) == 4
-    assert migrate(db) == 4
-    assert schema_version(db) == 4
+    assert schema_version(db) == 6
+    assert migrate(db) == 6
+    assert schema_version(db) == 6
 
 
 def test_core_tables_exist(db):
@@ -114,6 +114,16 @@ def test_warehouse_nodes_have_no_system(db, env):
             VALUES ('w1', ?, NULL, 'warehouse', 'w1', 0)
             """,
             (env.system,),
+        )
+
+
+def test_device_kind_is_validated(db, env):
+    with pytest.raises(sqlite3.IntegrityError, match="invalid device kind"):
+        db.execute(
+            """
+            INSERT INTO device (device_id, identity_key, kind, created_at, first_seen_at)
+            VALUES ('bad', 'x:1', 'widget', 0, 0)
+            """
         )
 
 

@@ -36,12 +36,12 @@ from irt.db.queries import (
     chassis_by_address,
     device_comments,
     display_composition,
+    inventory,
     list_systems,
     node_names,
     set_declared_value,
     system_nodes,
 )
-from irt.db.repo import current_composition
 from irt.ui.dialogs import DiffDialog, ScanDialog
 from irt.ui.i18n import LANGUAGES, tr
 from irt.ui.model import COLUMNS, CompositionModel, SearchProxy
@@ -174,6 +174,7 @@ class MainWindow(QMainWindow):
         comments = device_comments(self.conn)
         self._names = names
         self._comments = comments
+        self._system_names = {summary.system_id: summary.name for summary in systems}
         self._chassis = {
             summary.system_id: chassis_by_address(self.conn, summary.system_id)
             for summary in systems
@@ -198,7 +199,7 @@ class MainWindow(QMainWindow):
             self.tree.addTopLevelItem(top)
             composition = {
                 row["address"]: row
-                for row in display_composition(current_composition(self.conn, summary.system_id))
+                for row in display_composition(inventory(self.conn, summary.system_id))
             }
             self._fill_children(top, summary.system_id, names, composition)
             top.setExpanded(True)
@@ -277,10 +278,11 @@ class MainWindow(QMainWindow):
     def _composition(self) -> list[dict]:
         if self._system_id is None:
             return []
-        return display_composition(current_composition(self.conn, self._system_id))
+        return display_composition(inventory(self.conn, self._system_id))
 
     def _reload_table(self) -> None:
         exact = self._current is not None and self._current.get("node_kind") == "slot"
+        self.model.system_name = self._system_names.get(self._system_id or "", "")
         self.model.set_rows(self._composition(), self._node_prefix, exact=exact)
         self.table.resizeColumnsToContents()
         self.table.horizontalHeader().setSectionResizeMode(
@@ -337,13 +339,21 @@ class MainWindow(QMainWindow):
             else:
                 self.detail.setPlainText(tr(self.language, "select_device"))
             return
+        kind = row.get("kind") or "module"
+        address = row.get("address") or self._system_names.get(row.get("system_id", ""), "")
         lines = [
-            f"{tr(self.language, 'address')}: {row.get('address') or tr(self.language, 'system')}",
+            f"{tr(self.language, 'kind')}: {tr(self.language, kind)}",
+            f"{tr(self.language, 'address')}: {address or tr(self.language, 'system')}",
             f"{tr(self.language, 'model')}: {row.get('model') or _unknown(self.language)}",
             f"{tr(self.language, 'serial')}: {row.get('serial') or '—'}",
-            f"{tr(self.language, 'firmware')}: {row.get('firmware') or '—'}",
-            f"{tr(self.language, 'status')}: {row.get('device_status') or '—'}",
         ]
+        if kind == "chassis":
+            if row.get("size"):
+                lines.append(f"{tr(self.language, 'size')}: {row['size']}")
+            lines.append(f"{tr(self.language, 'firmware')}: {row.get('hw_rev') or '—'}")
+        else:
+            lines.append(f"{tr(self.language, 'firmware')}: {row.get('firmware') or '—'}")
+        lines.append(f"{tr(self.language, 'status')}: {row.get('device_status') or '—'}")
         if row.get("device_id"):
             comment = self._comments.get(row["device_id"])
             if comment:

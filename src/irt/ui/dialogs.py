@@ -89,8 +89,12 @@ class DiffDialog(QDialog):
         for row, entry in enumerate(entries):
             table.setItem(row, 0, QTableWidgetItem(tr(language, entry.change)))
             table.setItem(row, 1, QTableWidgetItem(entry.address or tr(language, "system")))
-            table.setItem(row, 2, QTableWidgetItem(_describe(entry.before)))
-            table.setItem(row, 3, QTableWidgetItem(_describe(entry.after)))
+            table.setItem(
+                row, 2, QTableWidgetItem(_describe(entry.before, entry.area))
+            )
+            table.setItem(
+                row, 3, QTableWidgetItem(_describe(entry.after, entry.area))
+            )
 
         table.resizeColumnsToContents()
 
@@ -107,9 +111,18 @@ class DiffDialog(QDialog):
         layout.addWidget(buttons)
 
 
-def _describe(row) -> str:
+def _describe(row, area: str = "module") -> str:
     if row is None:
         return "—"
+    if area == "chassis":
+        parts = []
+        if row["size"]:
+            parts.append(f"{row['size']} slots")
+        if row["serial"]:
+            parts.append(f"S/N {row['serial']}")
+        if row["major_rev"] is not None and row["minor_rev"] is not None:
+            parts.append(f"rev {row['major_rev']}.{row['minor_rev']}")
+        return " · ".join(parts) or "chassis"
     try:
         attrs = json.loads(row["attrs_json"] or "{}")
     except json.JSONDecodeError:

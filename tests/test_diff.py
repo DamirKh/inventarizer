@@ -8,6 +8,7 @@ from irt.db.apply import apply_scan
 from irt.db.diff import diff_last_scans
 from irt.db.queries import list_systems, node_names, set_declared_value
 from irt.db.repo import ensure_node, ensure_station, ensure_system
+from irt.domain.models import ChassisRecord
 from irt.scan.base import RawNode, RawObservation, ScanResult
 
 NOW = 1_700_000_000_000
@@ -34,7 +35,7 @@ def module(serial: str, firmware=(2, 1), name="1756-EN2T") -> dict:
     }
 
 
-def result(observations, finished_at=NOW) -> ScanResult:
+def result(observations, finished_at=NOW, chassis=()) -> ScanResult:
     nodes = [RawNode(address="", kind="chassis"), RawNode(address="bp/0", kind="slot"),
              RawNode(address="bp/1", kind="slot")]
     return ScanResult(
@@ -43,14 +44,15 @@ def result(observations, finished_at=NOW) -> ScanResult:
         finished_at=finished_at,
         observations=tuple(observations),
         nodes=tuple(nodes),
+        chassis=tuple(chassis),
         stats={"entry_point": "10.0.0.1"},
     )
 
 
-def run_scan(db, env, clock, observations, finished_at=NOW):
+def run_scan(db, env, clock, observations, finished_at=NOW, chassis=()):
     return apply_scan(
         db,
-        result(observations, finished_at),
+        result(observations, finished_at, chassis),
         station_id=env.station,
         system_id=env.system,
         clock=clock,
@@ -168,3 +170,24 @@ def test_root_row_is_dropped_when_the_slot_is_already_occupied():
     shown = display_composition(rows)
     assert len(shown) == 1
     assert shown[0]["device_id"] == "d2"
+
+
+def test_chassis_changes_appear_in_the_diff(db, env, clock):
+    first = ChassisRecord(address="", serial="000930e7", size=10, major_rev=1, minor_rev=1)
+    second = ChassisRecord(address="", serial="000930e7", size=10, major_rev=1, minor_rev=2)
+    observation = [RawObservation(address="", kind="present", attrs=module("AA"))]
+    run_scan(db, env, clock, observation, chassis=[first])
+    run_scan(
+        db,
+        env,
+        clock,
+        [RawObservation(address="", kind="present", attrs=module("AA"))],
+        finished_at=NOW + 1000,
+        chassis=[second],
+    )
+
+    _, _, entries = diff_last_scans(db, "sys-1")
+    chassis_entries = [entry for entry in entries if entry.area == "chassis"]
+    assert len(chassis_entries) == 1
+    assert chassis_entries[0].change == "changed"
+    assert chassis_entries[0].address == ""

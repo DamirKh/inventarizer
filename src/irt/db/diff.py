@@ -21,6 +21,7 @@ class DiffEntry:
     address: str
     before: sqlite3.Row | None
     after: sqlite3.Row | None
+    area: str = "module"
 
 
 def scan_order(conn: sqlite3.Connection, system_id: str) -> list[sqlite3.Row]:
@@ -49,6 +50,35 @@ def snapshots(
         (system_id,),
     ).fetchall()
 
+    by_scan: dict[str, list[sqlite3.Row]] = defaultdict(list)
+    for row in rows:
+        by_scan[row["scan_id"]].append(row)
+
+    target_set = set(targets)
+    state: dict[str, sqlite3.Row] = {}
+    result: dict[str, dict[str, sqlite3.Row]] = {}
+    for scan in scan_order(conn, system_id):
+        scan_id = scan["scan_id"]
+        for row in by_scan.get(scan_id, ()):
+            state[row["address"]] = row
+        if scan_id in target_set:
+            result[scan_id] = dict(state)
+    return result
+
+
+def chassis_snapshots(
+    conn: sqlite3.Connection, system_id: str, targets: list[str]
+) -> dict[str, dict[str, sqlite3.Row]]:
+    rows = conn.execute(
+        """
+        SELECT c.*, s.finished_at
+        FROM chassis_observation c
+        JOIN scan s ON s.scan_id = c.scan_id
+        WHERE c.system_id = ?
+        ORDER BY s.finished_at, s.scan_id, c.hlc
+        """,
+        (system_id,),
+    ).fetchall()
     by_scan: dict[str, list[sqlite3.Row]] = defaultdict(list)
     for row in rows:
         by_scan[row["scan_id"]].append(row)
@@ -94,4 +124,24 @@ def diff_last_scans(
             or before["device_key"] != after["device_key"]
         ):
             entries.append(DiffEntry("changed", address, before, after))
+
+    chassis_captured = chassis_snapshots(conn, system_id, targets)
+    chassis_current = chassis_captured.get(current_id, {})
+    chassis_previous = chassis_captured.get(previous_id, {}) if previous_id else {}
+    for address in sorted(set(chassis_previous) | set(chassis_current)):
+        before = chassis_previous.get(address)
+        after = chassis_current.get(address)
+        if before is None:
+            entries.append(DiffEntry("added", address, None, after, area="chassis"))
+        elif after is None:
+            entries.append(DiffEntry("removed", address, before, None, area="chassis"))
+        elif (
+            before["serial"] != after["serial"]
+            or before["size"] != after["size"]
+            or before["major_rev"] != after["major_rev"]
+            or before["minor_rev"] != after["minor_rev"]
+            or before["status"] != after["status"]
+        ):
+            entries.append(DiffEntry("changed", address, before, after, area="chassis"))
+
     return previous or None, current or None, entries

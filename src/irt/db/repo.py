@@ -90,6 +90,7 @@ def ensure_device(
     created_at: int,
     first_seen_at: int,
     model: str | None = None,
+    kind: str = "module",
 ) -> str:
     """Return the id of the device with this identity, creating it if needed."""
     row = conn.execute(
@@ -102,13 +103,14 @@ def ensure_device(
     conn.execute(
         """
         INSERT INTO device
-            (device_id, identity_key, vendor, product_code, serial, model,
+            (device_id, identity_key, kind, vendor, product_code, serial, model,
              is_synthetic, created_at, first_seen_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             identifier,
             identity.key,
+            kind,
             identity.vendor,
             identity.product_code,
             identity.serial,
@@ -224,9 +226,9 @@ def append_device_state(conn: sqlite3.Connection, record: DeviceStateRecord) -> 
     conn.execute(
         """
         INSERT INTO device_state
-            (device_id, hlc, valid_from, model, firmware, hw_rev, status,
+            (device_id, hlc, valid_from, model, firmware, hw_rev, status, size,
              source, author, scan_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             record.device_id,
@@ -236,6 +238,7 @@ def append_device_state(conn: sqlite3.Connection, record: DeviceStateRecord) -> 
             record.firmware,
             record.hw_rev,
             record.status,
+            record.size,
             record.source,
             record.author,
             record.scan_id,
@@ -274,6 +277,7 @@ def append_chassis_observation(
     address: str,
     hlc: str,
     observed_at: int,
+    device_id: str | None = None,
     serial: str | None = None,
     size: int | None = None,
     major_rev: int | None = None,
@@ -283,13 +287,13 @@ def append_chassis_observation(
     conn.execute(
         """
         INSERT INTO chassis_observation
-            (obs_id, scan_id, station_id, system_id, address, serial, size,
-             major_rev, minor_rev, status, hlc, observed_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (obs_id, scan_id, station_id, system_id, address, device_id, serial,
+             size, major_rev, minor_rev, status, hlc, observed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            obs_id, scan_id, station_id, system_id, address, serial, size,
-            major_rev, minor_rev, status, hlc, observed_at,
+            obs_id, scan_id, station_id, system_id, address, device_id, serial,
+            size, major_rev, minor_rev, status, hlc, observed_at,
         ),
     )
 

@@ -30,7 +30,12 @@ from irt.db.repo import (
     record_scan,
 )
 from irt.domain.hlc import HLC, decode
-from irt.domain.identity import DeviceIdentity, IdentityError, resolve_identity
+from irt.domain.identity import (
+    DeviceIdentity,
+    IdentityError,
+    resolve_chassis_identity,
+    resolve_identity,
+)
 from irt.domain.ids import new_id
 from irt.domain.jsonutil import json_hash
 from irt.domain.models import (
@@ -179,6 +184,45 @@ def apply_scan(
         )
 
         for chassis in result.chassis:
+            identity = _chassis_identity(chassis, identities)
+            chassis_device_id: str | None = None
+            if identity is not None:
+                existed = conn.execute(
+                    "SELECT 1 FROM device WHERE identity_key = ?", (identity.key,)
+                ).fetchone()
+                chassis_device_id = ensure_device(
+                    conn,
+                    identity,
+                    created_at=result.finished_at,
+                    first_seen_at=result.finished_at,
+                    kind="chassis",
+                )
+                if existed is None:
+                    summary.devices_created += 1
+                summary.state_changes += _append_chassis_state(
+                    conn,
+                    chassis_device_id,
+                    chassis,
+                    clock=clock,
+                    scan_id=summary.scan_id,
+                    source=source,
+                    event_time=event_time,
+                    cutoff=cutoff,
+                )
+                summary.placement_changes += _append_chassis_placement(
+                    conn,
+                    chassis_device_id,
+                    chassis,
+                    system_id=system_id,
+                    node_ids=node_ids,
+                    created_at=result.finished_at,
+                    clock=clock,
+                    scan_id=summary.scan_id,
+                    source=source,
+                    event_time=event_time,
+                    cutoff=cutoff,
+                )
+
             previous = conn.execute(
                 """
                 SELECT serial, size, major_rev, minor_rev, status
@@ -205,6 +249,7 @@ def apply_scan(
                 station_id=station_id,
                 system_id=system_id,
                 address=chassis.address,
+                device_id=chassis_device_id,
                 serial=chassis.serial,
                 size=chassis.size,
                 major_rev=chassis.major_rev,
@@ -258,6 +303,116 @@ def apply_scan(
             rebuild(conn)
 
     return summary
+
+
+def _chassis_identity(chassis, identities: dict[str, DeviceIdentity]):
+    adapter = identities.get(chassis.address)
+    if adapter is None:
+        adapter = _nearest_parent(chassis.address, identities)
+    try:
+        return resolve_chassis_identity(
+            serial=chassis.serial,
+            adapter_key=adapter.key if adapter is not None else None,
+        )
+    except IdentityError:
+        return None
+
+
+def _append_chassis_state(
+    conn: sqlite3.Connection,
+    device_id: str,
+    chassis,
+    *,
+    clock: HLC,
+    scan_id: str,
+    source: str,
+    event_time: int | None,
+    cutoff: str | None,
+) -> int:
+    hw_rev = None
+    if chassis.major_rev is not None and chassis.minor_rev is not None:
+        hw_rev = f"{chassis.major_rev}.{chassis.minor_rev}"
+
+    current = conn.execute(
+        """
+        SELECT hw_rev, status, size FROM device_state
+        WHERE device_id = ?
+          AND (? IS NULL OR hlc <= ?)
+        ORDER BY hlc DESC
+        LIMIT 1
+        """,
+        (device_id, cutoff, cutoff),
+    ).fetchone()
+    if current is not None and (
+        current["hw_rev"] == hw_rev
+        and current["status"] == chassis.status
+        and current["size"] == chassis.size
+    ):
+        return 0
+
+    append_device_state(
+        conn,
+        DeviceStateRecord(
+            device_id=device_id,
+            hlc=clock.now(event_time),
+            valid_from=clock_physical(clock),
+            hw_rev=hw_rev,
+            status=chassis.status,
+            size=chassis.size,
+            source=source,
+            scan_id=scan_id,
+        ),
+    )
+    return 1
+
+
+def _append_chassis_placement(
+    conn: sqlite3.Connection,
+    device_id: str,
+    chassis,
+    *,
+    system_id: str,
+    node_ids: dict[str, str],
+    created_at: int,
+    clock: HLC,
+    scan_id: str,
+    source: str,
+    event_time: int | None,
+    cutoff: str | None,
+) -> int:
+    node_id = _ensure_node_path(
+        conn,
+        system_id=system_id,
+        address=chassis.address,
+        node_ids=node_ids,
+        created_at=created_at,
+    )
+    current = conn.execute(
+        """
+        SELECT location_id FROM placement
+        WHERE device_id = ?
+          AND (? IS NULL OR hlc <= ?)
+        ORDER BY hlc DESC
+        LIMIT 1
+        """,
+        (device_id, cutoff, cutoff),
+    ).fetchone()
+    if current is not None and current["location_id"] == node_id:
+        return 0
+
+    append_placement(
+        conn,
+        PlacementRecord(
+            device_id=device_id,
+            hlc=clock.now(event_time),
+            valid_from=clock_physical(clock),
+            location_id=node_id,
+            life_status="in_service",
+            source=source,
+            scan_id=scan_id,
+        ),
+    )
+    return 1
 
 
 def _depth(address: str) -> int:

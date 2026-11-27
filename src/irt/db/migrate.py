@@ -41,6 +41,19 @@ def _read_schema() -> str:
     return SCHEMA_FILE.read_text(encoding="utf-8")
 
 
+def _create_validation_triggers(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_device_kind_check
+        BEFORE INSERT ON device
+        WHEN NEW.kind NOT IN ('module', 'chassis')
+        BEGIN
+            SELECT RAISE(ABORT, 'invalid device kind');
+        END
+        """
+    )
+
+
 def _create_append_only_triggers(conn: sqlite3.Connection) -> None:
     for table in APPEND_ONLY_TABLES:
         for operation in ("UPDATE", "DELETE"):
@@ -153,11 +166,177 @@ def _migration_v4(conn: sqlite3.Connection) -> None:
     )
 
 
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return column in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migration_v5(conn: sqlite3.Connection) -> None:
+    """Chassis become assets: device.kind, device_state.size, device link."""
+    if not _has_column(conn, "device", "kind"):
+        conn.execute("ALTER TABLE device ADD COLUMN kind TEXT NOT NULL DEFAULT 'module'")
+    if not _has_column(conn, "device_state", "size"):
+        conn.execute("ALTER TABLE device_state ADD COLUMN size INTEGER")
+
+    if not _has_column(conn, "chassis_observation", "device_id"):
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            conn.executescript(
+                """
+                BEGIN;
+                DROP VIEW IF EXISTS v_chassis_current;
+                DROP TABLE IF EXISTS chassis_observation_v5;
+                CREATE TABLE chassis_observation_v5 (
+                    obs_id      TEXT PRIMARY KEY,
+                    scan_id     TEXT NOT NULL REFERENCES scan(scan_id),
+                    station_id  TEXT NOT NULL REFERENCES station(station_id),
+                    system_id   TEXT NOT NULL REFERENCES system(system_id),
+                    address     TEXT NOT NULL,
+                    device_id   TEXT REFERENCES device(device_id),
+                    serial      TEXT,
+                    size        INTEGER,
+                    major_rev   INTEGER,
+                    minor_rev   INTEGER,
+                    status      TEXT,
+                    hlc         TEXT NOT NULL,
+                    observed_at INTEGER NOT NULL,
+                    UNIQUE (scan_id, address)
+                ) STRICT;
+                INSERT INTO chassis_observation_v5
+                    (obs_id, scan_id, station_id, system_id, address, device_id,
+                     serial, size, major_rev, minor_rev, status, hlc, observed_at)
+                SELECT obs_id, scan_id, station_id, system_id, address, NULL,
+                       serial, size, major_rev, minor_rev, status, hlc, observed_at
+                FROM chassis_observation;
+                DROP TABLE chassis_observation;
+                ALTER TABLE chassis_observation_v5 RENAME TO chassis_observation;
+                CREATE INDEX ix_chassis_address
+                    ON chassis_observation(system_id, address, hlc DESC);
+                CREATE INDEX ix_chassis_device
+                    ON chassis_observation(device_id);
+                CREATE VIEW v_chassis_current AS
+                SELECT obs_id, scan_id, station_id, system_id, address, device_id,
+                       serial, size, major_rev, minor_rev, status, hlc, observed_at
+                FROM (
+                    SELECT c.*,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY system_id, address
+                               ORDER BY hlc DESC, station_id DESC
+                           ) AS rn
+                    FROM chassis_observation c
+                ) WHERE rn = 1;
+                COMMIT;
+                """
+            )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
+    _backfill_chassis_assets(conn)
+
+
+def _backfill_chassis_assets(conn: sqlite3.Connection) -> None:
+    from irt.db.repo import append_device_state, append_placement, ensure_device
+    from irt.domain.identity import resolve_chassis_identity
+    from irt.domain.models import DeviceStateRecord, PlacementRecord
+
+    rows = conn.execute(
+        "SELECT * FROM chassis_observation ORDER BY hlc, obs_id"
+    ).fetchall()
+    if not rows:
+        return
+
+    conn.execute("DROP TRIGGER IF EXISTS trg_chassis_observation_no_update")
+    devices: dict[str, str] = {}
+    last_state: dict[str, tuple] = {}
+    last_location: dict[str, str] = {}
+
+    for row in rows:
+        if not row["serial"]:
+            continue
+        identity = resolve_chassis_identity(serial=row["serial"])
+        device_id = devices.get(identity.key)
+        if device_id is None:
+            device_id = ensure_device(
+                conn,
+                identity,
+                created_at=row["observed_at"],
+                first_seen_at=row["observed_at"],
+                kind="chassis",
+            )
+            devices[identity.key] = device_id
+
+        conn.execute(
+            "UPDATE chassis_observation SET device_id = ? WHERE obs_id = ?",
+            (device_id, row["obs_id"]),
+        )
+
+        hw_rev = None
+        if row["major_rev"] is not None and row["minor_rev"] is not None:
+            hw_rev = f"{row['major_rev']}.{row['minor_rev']}"
+        state = (row["size"], hw_rev, row["status"])
+        if last_state.get(device_id) != state:
+            append_device_state(
+                conn,
+                DeviceStateRecord(
+                    device_id=device_id,
+                    hlc=row["hlc"],
+                    valid_from=row["observed_at"],
+                    hw_rev=hw_rev,
+                    status=row["status"],
+                    size=row["size"],
+                    source="legacy",
+                    scan_id=row["scan_id"],
+                ),
+            )
+            last_state[device_id] = state
+
+        node = conn.execute(
+            "SELECT node_id FROM node WHERE system_id = ? AND address = ?",
+            (row["system_id"], row["address"]),
+        ).fetchone()
+        if node is None:
+            continue
+        if last_location.get(device_id) != node["node_id"]:
+            append_placement(
+                conn,
+                PlacementRecord(
+                    device_id=device_id,
+                    hlc=row["hlc"],
+                    valid_from=row["observed_at"],
+                    location_id=node["node_id"],
+                    life_status="in_service",
+                    source="legacy",
+                    scan_id=row["scan_id"],
+                ),
+            )
+            last_location[device_id] = node["node_id"]
+
+
+def _migration_v6(conn: sqlite3.Connection) -> None:
+    """Expose the chassis size in the device state views."""
+    conn.executescript(
+        """
+        DROP VIEW IF EXISTS v_device_state_current;
+        DROP VIEW IF EXISTS v_device_state_interval;
+        CREATE VIEW v_device_state_interval AS
+        SELECT device_id,
+               hlc,
+               valid_from,
+               LEAD(valid_from) OVER (PARTITION BY device_id ORDER BY hlc) AS valid_to,
+               model, firmware, hw_rev, status, size, source, author, scan_id
+        FROM device_state;
+        CREATE VIEW v_device_state_current AS
+        SELECT * FROM v_device_state_interval WHERE valid_to IS NULL;
+        """
+    )
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
     3: _migration_v3,
     4: _migration_v4,
+    5: _migration_v5,
+    6: _migration_v6,
 }
 
 
@@ -176,6 +355,7 @@ def migrate(conn: sqlite3.Connection, target: int | None = None) -> int:
         conn.execute(f"PRAGMA user_version = {version}")
 
     _create_append_only_triggers(conn)
+    _create_validation_triggers(conn)
     return conn.execute("PRAGMA user_version").fetchone()[0]
 
 

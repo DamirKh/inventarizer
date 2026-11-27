@@ -50,6 +50,7 @@ CREATE INDEX ix_node_parent ON node(parent_id);
 CREATE TABLE device (
     device_id    TEXT PRIMARY KEY,
     identity_key TEXT NOT NULL UNIQUE,
+    kind         TEXT NOT NULL DEFAULT 'module',
     vendor       INTEGER,
     product_code TEXT,
     serial       TEXT,
@@ -60,6 +61,7 @@ CREATE TABLE device (
 ) STRICT;
 
 CREATE INDEX ix_device_serial ON device(serial) WHERE serial IS NOT NULL;
+CREATE INDEX ix_device_kind ON device(kind);
 CREATE INDEX ix_device_model ON device(model) WHERE model IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
@@ -110,6 +112,7 @@ CREATE TABLE device_state (
     firmware   TEXT,
     hw_rev     TEXT,
     status     TEXT,
+    size       INTEGER,
     source     TEXT NOT NULL CHECK (source IN ('scan', 'manual', 'l5x', 'legacy')),
     author     TEXT,
     scan_id    TEXT REFERENCES scan(scan_id),
@@ -155,6 +158,7 @@ CREATE TABLE chassis_observation (
     station_id  TEXT NOT NULL REFERENCES station(station_id),
     system_id   TEXT NOT NULL REFERENCES system(system_id),
     address     TEXT NOT NULL,
+    device_id   TEXT REFERENCES device(device_id),
     serial      TEXT,
     size        INTEGER,
     major_rev   INTEGER,
@@ -166,9 +170,10 @@ CREATE TABLE chassis_observation (
 ) STRICT;
 
 CREATE INDEX ix_chassis_address ON chassis_observation(system_id, address, hlc DESC);
+CREATE INDEX ix_chassis_device ON chassis_observation(device_id);
 
 CREATE VIEW v_chassis_current AS
-SELECT obs_id, scan_id, station_id, system_id, address, serial, size,
+SELECT obs_id, scan_id, station_id, system_id, address, device_id, serial, size,
        major_rev, minor_rev, status, hlc, observed_at
 FROM (
     SELECT c.*,
@@ -300,7 +305,7 @@ SELECT device_id,
        hlc,
        valid_from,
        LEAD(valid_from) OVER (PARTITION BY device_id ORDER BY hlc) AS valid_to,
-       model, firmware, hw_rev, status, source, author, scan_id
+       model, firmware, hw_rev, status, size, source, author, scan_id
 FROM device_state;
 
 CREATE VIEW v_device_state_current AS
