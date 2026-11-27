@@ -31,6 +31,8 @@ def normalize_serial(value: object) -> str | None:
 def normalize_code(value: object) -> str | None:
     if value is None:
         return None
+    if isinstance(value, int):
+        return f"{value:X}"
     text = str(value).strip().upper()
     if text.startswith("0X"):
         text = text[2:]

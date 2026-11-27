@@ -36,6 +36,11 @@ def test_product_code_strips_hex_prefix_and_uppercases():
     assert normalize_code("") is None
 
 
+def test_integer_product_code_is_formatted_as_hex():
+    assert normalize_code(0x1C) == "1C"
+    assert real_key(1, 0x1C, "AA") == "v:1:1C:AA"
+
+
 def test_positional_identity_requires_parent_and_slot():
     assert positional_key("v:1:1C:AA", 3, "1C") == "p:v:1:1C:AA:3:1C"
     with pytest.raises(IdentityError, match="parent"):

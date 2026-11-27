@@ -1,0 +1,333 @@
+"""Turn a :class:`ScanResult` into append-only events.
+
+This is the bridge between a transport-neutral scan and the database:
+
+1. refresh projections so deltas are computed against the last known state;
+2. resolve device identities (ambiguous ones go to ``identity_conflict``);
+3. write one ``scan`` row and the observations that actually changed;
+4. append device state and placement events for modules that were seen;
+5. refresh projections again.
+
+Everything happens in one transaction: a failed scan never leaves partial
+history. Re-applying the same result is a no-op, which is what makes the
+migration and sync code idempotent.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+
+from irt.db.connect import transaction
+from irt.db.projections import rebuild
+from irt.db.repo import (
+    append_device_state,
+    append_placement,
+    ensure_device,
+    get_or_create_node,
+    record_identity_conflict,
+    record_scan,
+)
+from irt.domain.hlc import HLC, decode
+from irt.domain.identity import DeviceIdentity, IdentityError, resolve_identity
+from irt.domain.ids import new_id
+from irt.domain.jsonutil import json_hash
+from irt.domain.models import (
+    DeviceStateRecord,
+    ObservationDraft,
+    PlacementRecord,
+    ScanRecord,
+)
+from irt.scan.base import RawObservation, ScanResult
+
+
+@dataclass(slots=True)
+class ApplySummary:
+    scan_id: str
+    observations: int = 0
+    unchanged: int = 0
+    devices_created: int = 0
+    state_changes: int = 0
+    placement_changes: int = 0
+    conflicts: int = 0
+
+
+def apply_scan(
+    conn: sqlite3.Connection,
+    result: ScanResult,
+    *,
+    station_id: str,
+    system_id: str,
+    clock: HLC,
+    author: str | None = None,
+) -> ApplySummary:
+    summary = ApplySummary(scan_id=new_id())
+    entry_point = result.stats.get("entry_point")
+    scan = ScanRecord(
+        scan_id=summary.scan_id,
+        station_id=station_id,
+        system_id=system_id,
+        started_at=result.started_at,
+        finished_at=result.finished_at,
+        status=result.status,
+        scanner_version=result.stats.get("scanner_version"),
+        entry_point=str(entry_point) if entry_point else None,
+        stats=result.stats,
+    )
+
+    with transaction(conn):
+        rebuild(conn)
+
+        root_node = get_or_create_node(
+            conn,
+            system_id=system_id,
+            address="",
+            kind="chassis",
+            parent_id=None,
+            created_at=result.finished_at,
+        )
+        node_ids: dict[str, str] = {"": root_node}
+        for raw_node in result.nodes:
+            parent = root_node if raw_node.address else None
+            node_ids[raw_node.address] = get_or_create_node(
+                conn,
+                system_id=system_id,
+                address=raw_node.address,
+                kind=raw_node.kind,
+                parent_id=parent,
+                created_at=result.finished_at,
+            )
+
+        identities: dict[str, DeviceIdentity] = {}
+        devices: dict[str, str] = {}
+        conflicts: list[tuple[str, dict[str, object]]] = []
+
+        for raw in result.observations:
+            if raw.kind != "present":
+                continue
+            identity = _resolve(raw, root=_identity_at(result, ""), conflicts=conflicts)
+            if identity is None:
+                continue
+            identities[raw.address] = identity
+            if identity.key in devices:
+                continue
+            existed = conn.execute(
+                "SELECT 1 FROM device WHERE identity_key = ?", (identity.key,)
+            ).fetchone()
+            devices[identity.key] = ensure_device(
+                conn,
+                identity,
+                created_at=result.finished_at,
+                first_seen_at=result.finished_at,
+                model=_text(raw.attrs.get("product_name")),
+            )
+            if existed is None:
+                summary.devices_created += 1
+
+        drafts: list[ObservationDraft] = []
+        for raw in result.observations:
+            node_id = node_ids.get(raw.address)
+            if node_id is None:
+                node_id = get_or_create_node(
+                    conn,
+                    system_id=system_id,
+                    address=raw.address,
+                    kind="slot" if raw.address else "chassis",
+                    parent_id=root_node if raw.address else None,
+                    created_at=result.finished_at,
+                )
+                node_ids[raw.address] = node_id
+
+            attrs = dict(raw.attrs)
+            attrs_hash = json_hash(attrs)
+            previous = conn.execute(
+                """
+                SELECT kind, attrs_hash FROM proj_observed_current
+                WHERE system_id = ? AND address = ?
+                """,
+                (system_id, raw.address),
+            ).fetchone()
+            if previous is not None and previous["kind"] == raw.kind and (
+                previous["attrs_hash"] == attrs_hash
+            ):
+                summary.unchanged += 1
+                continue
+
+            identity = identities.get(raw.address)
+            drafts.append(
+                ObservationDraft(
+                    address=raw.address,
+                    kind=raw.kind,
+                    attrs=attrs,
+                    device_key=identity.key if identity else None,
+                    node_id=node_id,
+                )
+            )
+
+        summary.observations = record_scan(conn, scan, drafts, clock=clock)
+
+        for device_key, candidates in conflicts:
+            record_identity_conflict(
+                conn,
+                device_key=device_key,
+                candidates=[candidates],
+                seen_at=result.finished_at,
+                scan_id=summary.scan_id,
+            )
+            summary.conflicts += 1
+
+        for draft in drafts:
+            if draft.kind != "present" or draft.device_key is None:
+                continue
+            device_id = devices[draft.device_key]
+            node_id = draft.node_id
+            if node_id is None:
+                continue
+            summary.state_changes += _append_state(
+                conn, device_id, draft, clock=clock, scan_id=summary.scan_id
+            )
+            summary.placement_changes += _append_placement(
+                conn, device_id, node_id, draft, clock=clock, scan_id=summary.scan_id
+            )
+
+        rebuild(conn)
+
+    return summary
+
+
+def _identity_at(
+    result: ScanResult, address: str
+) -> DeviceIdentity | None:
+    raw = next((item for item in result.observations if item.address == address), None)
+    if raw is None or raw.kind != "present":
+        return None
+    try:
+        return resolve_identity(
+            vendor=raw.attrs.get("vendor"),
+            product_code=raw.attrs.get("product_code"),
+            serial=raw.attrs.get("serial"),
+        )
+    except IdentityError:
+        return None
+
+
+def _resolve(
+    raw: RawObservation,
+    *,
+    root: DeviceIdentity | None,
+    conflicts: list[tuple[str, dict[str, object]]],
+) -> DeviceIdentity | None:
+    parent_key = root.key if root is not None else None
+    slot: int | str | None = None
+    if raw.address.startswith("bp/"):
+        try:
+            slot = int(raw.address.split("/", 1)[1])
+        except ValueError:
+            slot = None
+    elif raw.address == "":
+        slot = None
+
+    try:
+        return resolve_identity(
+            vendor=raw.attrs.get("vendor"),
+            product_code=raw.attrs.get("product_code"),
+            serial=raw.attrs.get("serial"),
+            parent_key=parent_key,
+            slot=slot,
+        )
+    except IdentityError as exc:
+        key = f"unresolved:{raw.address}"
+        conflict = {
+            "address": raw.address,
+            "reason": str(exc),
+            "attrs": dict(raw.attrs),
+        }
+        conflicts.append((key, conflict))
+        return None
+
+
+def _append_state(
+    conn: sqlite3.Connection,
+    device_id: str,
+    draft: ObservationDraft,
+    *,
+    clock: HLC,
+    scan_id: str,
+) -> int:
+    model = _text(draft.attrs.get("product_name"))
+    major = draft.attrs.get("major")
+    minor = draft.attrs.get("minor")
+    firmware = f"{major}.{minor}" if major is not None and minor is not None else None
+    status = _text(draft.attrs.get("status"))
+
+    current = conn.execute(
+        "SELECT model, firmware, status FROM proj_device_current WHERE device_id = ?",
+        (device_id,),
+    ).fetchone()
+    if current is not None and (
+        current["model"] == model
+        and current["firmware"] == firmware
+        and current["status"] == status
+    ):
+        return 0
+
+    append_device_state(
+        conn,
+        DeviceStateRecord(
+            device_id=device_id,
+            hlc=clock.now(),
+            valid_from=clock_physical(clock),
+            model=model,
+            firmware=firmware,
+            status=status,
+            source="scan",
+            scan_id=scan_id,
+        ),
+    )
+    return 1
+
+
+def _append_placement(
+    conn: sqlite3.Connection,
+    device_id: str,
+    node_id: str,
+    draft: ObservationDraft,
+    *,
+    clock: HLC,
+    scan_id: str,
+) -> int:
+    current = conn.execute(
+        "SELECT location_id FROM proj_placement_current WHERE device_id = ?",
+        (device_id,),
+    ).fetchone()
+    if current is not None and current["location_id"] == node_id:
+        return 0
+
+    append_placement(
+        conn,
+        PlacementRecord(
+            device_id=device_id,
+            hlc=clock.now(),
+            valid_from=clock_physical(clock),
+            location_id=node_id,
+            life_status="in_service",
+            source="scan",
+            scan_id=scan_id,
+        ),
+    )
+    return 1
+
+
+def clock_physical(clock: HLC) -> int:
+    """Physical milliseconds behind the clock's last value."""
+    last = clock.last
+    if last is None:
+        return 0
+    return decode(last)[0]
+
+
+def _text(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None

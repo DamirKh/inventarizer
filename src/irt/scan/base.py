@@ -19,6 +19,33 @@ ProgressFn = Callable[[str], None]
 
 
 @dataclass(frozen=True, slots=True)
+class ModuleInfo:
+    """Identity object of one CIP module, normalised for the domain layer."""
+
+    vendor: int
+    product_type: int
+    product_code: int
+    major: int
+    minor: int
+    status: str
+    serial: str
+    product_name: str
+
+    @property
+    def firmware(self) -> str:
+        return f"{self.major}.{self.minor}"
+
+
+@dataclass(frozen=True, slots=True)
+class BackplaneInfo:
+    """What a chassis reports about itself."""
+
+    size: int | None
+    serial: str
+    entry_module_slot: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RawNode:
     """A discovered topology node (chassis, slot, segment)."""
 
@@ -34,7 +61,6 @@ class RawObservation:
     address: str
     kind: Kind
     attrs: Mapping[str, Any] = field(default_factory=dict)
-    device_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +86,14 @@ class CancelToken:
     @property
     def cancelled(self) -> bool:
         return self._event.is_set()
+
+
+class ChassisTransport(Protocol):
+    """Low-level CIP operations needed to walk a single chassis."""
+
+    def identity(self, path: str) -> ModuleInfo | None: ...
+
+    def backplane(self, path: str) -> BackplaneInfo | None: ...
 
 
 class Scanner(Protocol):

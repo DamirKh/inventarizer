@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from irt.db.apply import apply_scan
+from irt.db.clock import load_clock, save_clock
+from irt.db.repo import ensure_station, ensure_system
+from irt.domain.hlc import HLC
+from irt.scan.base import RawNode, RawObservation, ScanResult
+
+
+@pytest.fixture
+def scan_env(db):
+    ensure_station(db, "sta-a", "Station A", created_at=1, is_local=True)
+    ensure_system(db, "sys-1", created_at=1, entry_point="10.0.0.1")
+    return SimpleNamespace(system="sys-1", station="sta-a", now=1_700_000_000_000)
+
+
+def module(serial: str, *, firmware=(2, 1), name="1756-EN2T") -> dict:
+    return {
+        "vendor": 1,
+        "product_type": 12,
+        "product_code": 0x1C,
+        "major": firmware[0],
+        "minor": firmware[1],
+        "status": "00",
+        "serial": serial,
+        "product_name": name,
+    }
+
+
+def make_result(observations, *, stats=None) -> ScanResult:
+    nodes = [RawNode(address="", kind="chassis")]
+    nodes += [RawNode(address=f"bp/{slot}", kind="slot") for slot in range(4)]
+    return ScanResult(
+        system_id="sys-1",
+        started_at=1_700_000_000_000,
+        finished_at=1_700_000_000_500,
+        observations=tuple(observations),
+        nodes=tuple(nodes),
+        stats={"entry_point": "10.0.0.1", **(stats or {})},
+    )
+
+
+def apply(db, env, clock, result):
+    return apply_scan(
+        db,
+        result,
+        station_id=env.station,
+        system_id=env.system,
+        clock=clock,
+    )
+
+
+def test_first_scan_writes_observations_devices_and_placements(db, scan_env, clock):
+    result = make_result(
+        [
+            RawObservation(address="", kind="present", attrs=module("AA")),
+            RawObservation(address="bp/0", kind="present", attrs=module("BB")),
+            RawObservation(address="bp/1", kind="empty"),
+        ]
+    )
+
+    summary = apply(db, scan_env, clock, result)
+
+    assert summary.observations == 3
+    assert summary.devices_created == 2
+    assert summary.state_changes == 2
+    assert summary.placement_changes == 2
+    assert db.execute("SELECT COUNT(*) FROM device").fetchone()[0] == 2
+    assert db.execute("SELECT COUNT(*) FROM scan").fetchone()[0] == 1
+
+    placement = db.execute(
+        "SELECT p.location_id, n.address FROM proj_placement_current p "
+        "JOIN node n ON n.node_id = p.location_id "
+        "JOIN device d ON d.device_id = p.device_id WHERE d.serial = 'BB'"
+    ).fetchone()
+    assert placement["address"] == "bp/0"
+
+
+def test_reapplying_the_same_scan_is_a_no_op(db, scan_env, clock):
+    result = make_result(
+        [
+            RawObservation(address="", kind="present", attrs=module("AA")),
+            RawObservation(address="bp/0", kind="empty"),
+        ]
+    )
+    apply(db, scan_env, clock, result)
+
+    summary = apply(db, scan_env, clock, result)
+
+    assert summary.observations == 0
+    assert summary.unchanged == 2
+    assert summary.devices_created == 0
+    assert summary.state_changes == 0
+    assert summary.placement_changes == 0
+    assert db.execute("SELECT COUNT(*) FROM scan").fetchone()[0] == 2
+
+
+def test_firmware_change_is_recorded_as_a_delta(db, scan_env, clock):
+    apply(
+        db,
+        scan_env,
+        clock,
+        make_result([RawObservation(address="bp/0", kind="present", attrs=module("BB"))]),
+    )
+
+    summary = apply(
+        db,
+        scan_env,
+        clock,
+        make_result(
+            [
+                RawObservation(
+                    address="bp/0", kind="present", attrs=module("BB", firmware=(3, 0))
+                )
+            ]
+        ),
+    )
+
+    assert summary.observations == 1
+    assert summary.state_changes == 1
+    assert summary.placement_changes == 0
+    device = db.execute("SELECT device_id FROM device WHERE serial = 'BB'").fetchone()
+    history = db.execute(
+        "SELECT firmware FROM v_device_state_interval WHERE device_id = ? ORDER BY hlc",
+        (device["device_id"],),
+    ).fetchall()
+    assert [row["firmware"] for row in history] == ["2.1", "3.0"]
+
+
+def test_serial_less_module_gets_a_positional_identity(db, scan_env, clock):
+    apply(
+        db,
+        scan_env,
+        clock,
+        make_result([RawObservation(address="", kind="present", attrs=module("AA"))]),
+    )
+
+    summary = apply(
+        db,
+        scan_env,
+        clock,
+        make_result(
+            [
+                RawObservation(address="", kind="present", attrs=module("AA")),
+                RawObservation(
+                    address="bp/1", kind="present", attrs=module("", name="1794-IB32")
+                ),
+            ]
+        ),
+    )
+
+    assert summary.devices_created == 1
+    keys = {row["identity_key"] for row in db.execute("SELECT identity_key FROM device")}
+    assert "p:v:1:1C:AA:1:1C" in keys
+
+
+def test_unresolvable_identity_goes_to_the_conflict_queue(db, scan_env, clock):
+    summary = apply(
+        db,
+        scan_env,
+        clock,
+        make_result([RawObservation(address="", kind="present", attrs=module(""))]),
+    )
+
+    assert summary.conflicts == 1
+    assert summary.devices_created == 0
+    assert db.execute("SELECT COUNT(*) FROM identity_conflict").fetchone()[0] == 1
+    observation = db.execute("SELECT device_key FROM observation").fetchone()
+    assert observation["device_key"] is None
+
+
+def test_clock_is_persisted_between_runs(db, scan_env):
+    clock = load_clock(db, scan_env.station)
+    first = clock.now(1_700_000_000_000)
+    save_clock(db, clock)
+
+    restarted = load_clock(db, scan_env.station)
+    second = restarted.now(1_700_000_000_000)
+
+    assert HLC.restore(scan_env.station, first).last == first
+    assert second > first

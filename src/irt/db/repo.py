@@ -11,7 +11,6 @@ import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
-from irt.db.connect import transaction
 from irt.domain.hlc import HLC
 from irt.domain.identity import DeviceIdentity
 from irt.domain.ids import new_id
@@ -135,56 +134,59 @@ def record_scan(
     clock: HLC,
     observed_at: int | None = None,
 ) -> int:
-    """Append a scan header and its delta observations in one transaction."""
+    """Append a scan header and its delta observations.
+
+    The caller decides on the transaction; ``irt.db.apply.apply_scan`` wraps
+    the whole scan in one so that a failure never leaves a half-applied scan.
+    """
     drafts = list(observations)
     moment = observed_at if observed_at is not None else scan.finished_at
     count = 0
 
-    with transaction(conn):
+    conn.execute(
+        """
+        INSERT INTO scan
+            (scan_id, station_id, system_id, started_at, finished_at,
+             scanner_version, entry_point, status, stats_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            scan.scan_id,
+            scan.station_id,
+            scan.system_id,
+            scan.started_at,
+            scan.finished_at,
+            scan.scanner_version,
+            scan.entry_point,
+            scan.status,
+            canonical_json(dict(scan.stats)),
+        ),
+    )
+    for draft in drafts:
+        record = _observation_record(scan, draft, clock=clock, observed_at=moment)
         conn.execute(
             """
-            INSERT INTO scan
-                (scan_id, station_id, system_id, started_at, finished_at,
-                 scanner_version, entry_point, status, stats_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO observation
+                (obs_id, scan_id, station_id, system_id, observed_at, hlc,
+                 address, node_id, device_key, kind, attrs_json, attrs_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                scan.scan_id,
-                scan.station_id,
-                scan.system_id,
-                scan.started_at,
-                scan.finished_at,
-                scan.scanner_version,
-                scan.entry_point,
-                scan.status,
-                canonical_json(dict(scan.stats)),
+                record.obs_id,
+                record.scan_id,
+                record.station_id,
+                record.system_id,
+                record.observed_at,
+                record.hlc,
+                record.address,
+                record.node_id,
+                record.device_key,
+                record.kind,
+                record.attrs_json,
+                record.attrs_hash,
             ),
         )
-        for draft in drafts:
-            record = _observation_record(scan, draft, clock=clock, observed_at=moment)
-            conn.execute(
-                """
-                INSERT INTO observation
-                    (obs_id, scan_id, station_id, system_id, observed_at, hlc,
-                     address, node_id, device_key, kind, attrs_json, attrs_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    record.obs_id,
-                    record.scan_id,
-                    record.station_id,
-                    record.system_id,
-                    record.observed_at,
-                    record.hlc,
-                    record.address,
-                    record.node_id,
-                    record.device_key,
-                    record.kind,
-                    record.attrs_json,
-                    record.attrs_hash,
-                ),
-            )
-            count += 1
+        count += 1
     return count
 
 
@@ -348,3 +350,98 @@ def record_identity_conflict(
         (conflict_id, device_key, canonical_json(list(candidates)), seen_at, scan_id),
     )
     return conflict_id
+
+
+# ---------------------------------------------------------------------------
+# Systems and nodes
+# ---------------------------------------------------------------------------
+
+
+def find_system_by_name(conn: sqlite3.Connection, name: str) -> str | None:
+    """Resolve a human-facing system name through the declared projection."""
+    row = conn.execute(
+        """
+        SELECT entity_id FROM proj_declared_latest
+        WHERE entity_type = 'system' AND field = 'name' AND value_json = ?
+        """,
+        (canonical_json(name),),
+    ).fetchone()
+    return row["entity_id"] if row is not None else None
+
+
+def ensure_system_named(
+    conn: sqlite3.Connection,
+    name: str,
+    *,
+    entry_point: str | None,
+    station_id: str,
+    hlc: str,
+    created_at: int,
+    author: str | None = None,
+) -> str:
+    """Return the id of the system with this name, creating it if necessary."""
+    system_id = find_system_by_name(conn, name)
+    if system_id is not None:
+        return system_id
+
+    system_id = new_id()
+    ensure_system(conn, system_id, created_at=created_at, entry_point=entry_point)
+    append_declared(
+        conn,
+        DeclaredRecord(
+            dec_id=new_id(),
+            entity_type="system",
+            entity_id=system_id,
+            field="name",
+            value=name,
+            hlc=hlc,
+            station_id=station_id,
+            created_at=created_at,
+            author=author,
+        ),
+    )
+    return system_id
+
+
+def get_or_create_node(
+    conn: sqlite3.Connection,
+    *,
+    system_id: str,
+    address: str,
+    kind: str,
+    parent_id: str | None,
+    created_at: int,
+) -> str:
+    """Return the node at ``address``, creating it only once."""
+    row = conn.execute(
+        "SELECT node_id FROM node WHERE system_id = ? AND address = ?",
+        (system_id, address),
+    ).fetchone()
+    if row is not None:
+        return row["node_id"]
+
+    node_id = new_id()
+    ensure_node(
+        conn,
+        node_id,
+        kind=kind,
+        address=address,
+        created_at=created_at,
+        system_id=system_id,
+        parent_id=parent_id,
+    )
+    return node_id
+
+
+def latest_observation(
+    conn: sqlite3.Connection, system_id: str, address: str
+) -> sqlite3.Row | None:
+    return conn.execute(
+        """
+        SELECT * FROM observation
+        WHERE system_id = ? AND address = ?
+        ORDER BY hlc DESC, station_id DESC
+        LIMIT 1
+        """,
+        (system_id, address),
+    ).fetchone()

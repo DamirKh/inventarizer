@@ -94,3 +94,9 @@ class HLC:
         if self._physical == 0 and self._counter == 0:
             return None
         return encode(self._physical, self._counter)
+
+    @classmethod
+    def restore(cls, station_id: str, value: str) -> HLC:
+        """Rebuild a clock from its last persisted value."""
+        physical, counter = decode(value)
+        return cls(station_id=station_id, _physical=physical, _counter=counter)

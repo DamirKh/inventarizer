@@ -4,21 +4,26 @@
     irt db info [--path PATH]     print schema version and row counts
     irt db rebuild [--path PATH]  recompute projections from events
     irt station                   print station and data locations
+    irt scan --entry IP --system NAME [--dry-run]
+                                  scan one chassis and store the delta
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
 
 from irt import SCHEMA_VERSION, __version__
 from irt.config import Settings
+from irt.db.apply import apply_scan
+from irt.db.clock import load_clock, save_clock
 from irt.db.connect import connect
 from irt.db.migrate import migrate, schema_version
 from irt.db.projections import rebuild
-from irt.db.repo import ensure_station
+from irt.db.repo import ensure_station, ensure_system_named
 
 COUNTED_TABLES = (
     "system",
@@ -90,6 +95,108 @@ def cmd_station(_: argparse.Namespace) -> int:
     return 0
 
 
+def _scan_transport():
+    try:
+        from irt.scan.cip import Pycomm3Transport
+    except ImportError:  # pragma: no cover - depends on the installation
+        print(
+            "pycomm3 is not installed; install the scan extra:\n"
+            "    pip install 'inventarizer[scan]'",
+            file=sys.stderr,
+        )
+        return None
+    return Pycomm3Transport()
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    from irt.scan.chassis import scan_chassis
+
+    settings = Settings.load()
+    transport = _scan_transport()
+    if transport is None:
+        return 1
+
+    def progress(message: str) -> None:
+        print(message, file=sys.stderr)
+
+    if args.dry_run:
+        result = scan_chassis(
+            transport,
+            args.entry,
+            system_id="dry-run",
+            max_slots=args.max_slots,
+            progress=progress,
+        )
+        for observation in result.observations:
+            print(
+                json.dumps(
+                    {
+                        "address": observation.address,
+                        "kind": observation.kind,
+                        "attrs": dict(observation.attrs),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        print(
+            f"status={result.status} stats={json.dumps(dict(result.stats), ensure_ascii=False)}",
+            file=sys.stderr,
+        )
+        return 0 if result.status != "failed" else 3
+
+    if not args.system:
+        print("--system is required unless --dry-run is used", file=sys.stderr)
+        return 2
+
+    db_path = _db_path(settings, args.path)
+    conn = connect(db_path)
+    migrate(conn)
+    now = int(time.time() * 1000)
+    ensure_station(
+        conn, settings.station_id, settings.station_name, created_at=now, is_local=True
+    )
+    rebuild(conn)
+
+    clock = load_clock(conn, settings.station_id)
+    system_id = ensure_system_named(
+        conn,
+        args.system,
+        entry_point=args.entry,
+        station_id=settings.station_id,
+        hlc=clock.now(),
+        created_at=now,
+        author=settings.station_name,
+    )
+    rebuild(conn)
+
+    result = scan_chassis(
+        transport,
+        args.entry,
+        system_id=system_id,
+        max_slots=args.max_slots,
+        progress=progress,
+    )
+    summary = apply_scan(
+        conn,
+        result,
+        station_id=settings.station_id,
+        system_id=system_id,
+        clock=clock,
+        author=settings.station_name,
+    )
+    save_clock(conn, clock)
+
+    print(f"scan      : {summary.scan_id}")
+    print(f"status    : {result.status}")
+    print(f"written   : {summary.observations} (unchanged: {summary.unchanged})")
+    print(f"devices   : +{summary.devices_created}")
+    print(f"state     : {summary.state_changes} change(s)")
+    print(f"placement : {summary.placement_changes} change(s)")
+    print(f"conflicts : {summary.conflicts}")
+    conn.close()
+    return 0 if result.status != "failed" else 3
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="irt", description="Inventarizer")
     parser.add_argument("--version", action="version", version=f"irt {__version__}")
@@ -108,6 +215,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     station = sub.add_parser("station", help="print station and data locations")
     station.set_defaults(handler=cmd_station)
+
+    scan = sub.add_parser("scan", help="scan one chassis and store the delta")
+    scan.add_argument("--entry", required=True, help="entry point IP or CIP path")
+    scan.add_argument("--system", help="system name (required unless --dry-run)")
+    scan.add_argument("--dry-run", action="store_true", help="print observations, do not write")
+    scan.add_argument("--max-slots", type=int, help="override the number of slots to probe")
+    scan.add_argument("--path", help="database path override")
+    scan.set_defaults(handler=cmd_scan)
     return parser
 
 
