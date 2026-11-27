@@ -1,5 +1,7 @@
 # Инвентаризатор (Inventarizer)
 
+[![ci](https://github.com/DamirKh/inventarizer/actions/workflows/ci.yml/badge.svg)](https://github.com/DamirKh/inventarizer/actions/workflows/ci.yml)
+
 Учёт оборудования промышленных сетей ControlNet / EtherNet-IP: что стоит в
 каком гнезде, когда появилось, куда переехало, что лежит на складе.
 
