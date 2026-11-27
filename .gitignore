@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Tooling
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# Application data (never commit real inventory)
+*.db
+*.db-wal
+*.db-shm
+*.data
+config.json
+comments.txt
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Local research notes
+/tmp/
+
+# OS
+Thumbs.db
+.DS_Store

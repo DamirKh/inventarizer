@@ -1,0 +1,350 @@
+"""Write and read access to the event store.
+
+All writers are thin: they validate nothing that the schema can enforce, fill
+identifiers and hashes, and append rows. Any derived state is refreshed by
+``irt.db.projections.rebuild``.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterable
+from typing import Any
+
+from irt.db.connect import transaction
+from irt.domain.hlc import HLC
+from irt.domain.identity import DeviceIdentity
+from irt.domain.ids import new_id
+from irt.domain.jsonutil import canonical_json, json_hash
+from irt.domain.models import (
+    DeclaredRecord,
+    DeviceStateRecord,
+    ObservationDraft,
+    ObservationRecord,
+    PlacementRecord,
+    ScanRecord,
+)
+
+# ---------------------------------------------------------------------------
+# Registries
+# ---------------------------------------------------------------------------
+
+
+def ensure_station(
+    conn: sqlite3.Connection,
+    station_id: str,
+    name: str,
+    *,
+    created_at: int,
+    is_local: bool = False,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO station (station_id, name, created_at, is_local)
+        VALUES (?, ?, ?, ?)
+        """,
+        (station_id, name, created_at, int(is_local)),
+    )
+
+
+def ensure_system(
+    conn: sqlite3.Connection,
+    system_id: str,
+    *,
+    created_at: int,
+    entry_point: str | None = None,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO system (system_id, entry_point, created_at)
+        VALUES (?, ?, ?)
+        """,
+        (system_id, entry_point, created_at),
+    )
+
+
+def ensure_node(
+    conn: sqlite3.Connection,
+    node_id: str,
+    *,
+    kind: str,
+    address: str,
+    created_at: int,
+    system_id: str | None = None,
+    parent_id: str | None = None,
+) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO node
+            (node_id, system_id, parent_id, kind, address, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (node_id, system_id, parent_id, kind, address, created_at),
+    )
+
+
+def ensure_device(
+    conn: sqlite3.Connection,
+    identity: DeviceIdentity,
+    *,
+    device_id: str | None = None,
+    created_at: int,
+    first_seen_at: int,
+    model: str | None = None,
+) -> str:
+    """Return the id of the device with this identity, creating it if needed."""
+    row = conn.execute(
+        "SELECT device_id FROM device WHERE identity_key = ?", (identity.key,)
+    ).fetchone()
+    if row is not None:
+        return row["device_id"]
+
+    identifier = device_id or new_id()
+    conn.execute(
+        """
+        INSERT INTO device
+            (device_id, identity_key, vendor, product_code, serial, model,
+             is_synthetic, created_at, first_seen_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            identifier,
+            identity.key,
+            identity.vendor,
+            identity.product_code,
+            identity.serial,
+            model,
+            int(identity.is_synthetic),
+            created_at,
+            first_seen_at,
+        ),
+    )
+    return identifier
+
+
+# ---------------------------------------------------------------------------
+# Scan facts
+# ---------------------------------------------------------------------------
+
+
+def record_scan(
+    conn: sqlite3.Connection,
+    scan: ScanRecord,
+    observations: Iterable[ObservationDraft],
+    *,
+    clock: HLC,
+    observed_at: int | None = None,
+) -> int:
+    """Append a scan header and its delta observations in one transaction."""
+    drafts = list(observations)
+    moment = observed_at if observed_at is not None else scan.finished_at
+    count = 0
+
+    with transaction(conn):
+        conn.execute(
+            """
+            INSERT INTO scan
+                (scan_id, station_id, system_id, started_at, finished_at,
+                 scanner_version, entry_point, status, stats_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                scan.scan_id,
+                scan.station_id,
+                scan.system_id,
+                scan.started_at,
+                scan.finished_at,
+                scan.scanner_version,
+                scan.entry_point,
+                scan.status,
+                canonical_json(dict(scan.stats)),
+            ),
+        )
+        for draft in drafts:
+            record = _observation_record(scan, draft, clock=clock, observed_at=moment)
+            conn.execute(
+                """
+                INSERT INTO observation
+                    (obs_id, scan_id, station_id, system_id, observed_at, hlc,
+                     address, node_id, device_key, kind, attrs_json, attrs_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.obs_id,
+                    record.scan_id,
+                    record.station_id,
+                    record.system_id,
+                    record.observed_at,
+                    record.hlc,
+                    record.address,
+                    record.node_id,
+                    record.device_key,
+                    record.kind,
+                    record.attrs_json,
+                    record.attrs_hash,
+                ),
+            )
+            count += 1
+    return count
+
+
+def _observation_record(
+    scan: ScanRecord,
+    draft: ObservationDraft,
+    *,
+    clock: HLC,
+    observed_at: int,
+) -> ObservationRecord:
+    attrs = dict(draft.attrs)
+    return ObservationRecord(
+        obs_id=new_id(),
+        scan_id=scan.scan_id,
+        station_id=scan.station_id,
+        system_id=scan.system_id,
+        observed_at=observed_at,
+        hlc=clock.now(),
+        address=draft.address,
+        node_id=draft.node_id,
+        device_key=draft.device_key,
+        kind=draft.kind,
+        attrs=attrs,
+        attrs_json=canonical_json(attrs),
+        attrs_hash=json_hash(attrs),
+    )
+
+
+def append_device_state(conn: sqlite3.Connection, record: DeviceStateRecord) -> None:
+    conn.execute(
+        """
+        INSERT INTO device_state
+            (device_id, hlc, valid_from, model, firmware, hw_rev, status,
+             source, author, scan_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record.device_id,
+            record.hlc,
+            record.valid_from,
+            record.model,
+            record.firmware,
+            record.hw_rev,
+            record.status,
+            record.source,
+            record.author,
+            record.scan_id,
+        ),
+    )
+
+
+def append_placement(conn: sqlite3.Connection, record: PlacementRecord) -> None:
+    conn.execute(
+        """
+        INSERT INTO placement
+            (device_id, hlc, valid_from, location_id, life_status,
+             source, author, scan_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record.device_id,
+            record.hlc,
+            record.valid_from,
+            record.location_id,
+            record.life_status,
+            record.source,
+            record.author,
+            record.scan_id,
+        ),
+    )
+
+
+def append_declared(conn: sqlite3.Connection, record: DeclaredRecord) -> None:
+    conn.execute(
+        """
+        INSERT INTO declared
+            (dec_id, entity_type, entity_id, field, value_json, hlc,
+             station_id, author, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record.dec_id,
+            record.entity_type,
+            record.entity_id,
+            record.field,
+            canonical_json(record.value),
+            record.hlc,
+            record.station_id,
+            record.author,
+            record.created_at,
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Queries
+# ---------------------------------------------------------------------------
+
+
+def current_composition(conn: sqlite3.Connection, system_id: str) -> list[sqlite3.Row]:
+    """Current state of every known address in a system, ordered by depth."""
+    return conn.execute(
+        """
+        SELECT o.address,
+               o.kind        AS observed_kind,
+               o.device_id,
+               o.device_key,
+               d.vendor,
+               d.product_code,
+               d.serial,
+               d.is_synthetic,
+               c.model,
+               c.firmware,
+               c.status      AS device_status,
+               o.attrs_json,
+               o.observed_at,
+               o.hlc,
+               o.scan_id
+        FROM proj_observed_current o
+        LEFT JOIN device d ON d.device_id = o.device_id
+        LEFT JOIN proj_device_current c ON c.device_id = o.device_id
+        WHERE o.system_id = ?
+        """,
+        (system_id,),
+    ).fetchall()
+
+
+def device_history(conn: sqlite3.Connection, device_id: str) -> dict[str, list[sqlite3.Row]]:
+    state = conn.execute(
+        "SELECT * FROM v_device_state_interval WHERE device_id = ? ORDER BY hlc",
+        (device_id,),
+    ).fetchall()
+    placements = conn.execute(
+        "SELECT * FROM v_placement_interval WHERE device_id = ? ORDER BY hlc",
+        (device_id,),
+    ).fetchall()
+    return {"state": state, "placement": placements}
+
+
+def open_identity_conflicts(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM identity_conflict WHERE resolved_at IS NULL ORDER BY seen_at"
+    ).fetchall()
+
+
+def record_identity_conflict(
+    conn: sqlite3.Connection,
+    *,
+    device_key: str,
+    candidates: Iterable[dict[str, Any]],
+    seen_at: int,
+    scan_id: str | None = None,
+) -> str:
+    conflict_id = new_id()
+    conn.execute(
+        """
+        INSERT INTO identity_conflict
+            (conflict_id, device_key, candidates_json, seen_at, scan_id)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (conflict_id, device_key, canonical_json(list(candidates)), seen_at, scan_id),
+    )
+    return conflict_id
