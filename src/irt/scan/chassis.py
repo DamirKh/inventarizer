@@ -73,12 +73,19 @@ def scan_chassis(
             stats={"error": "no response from the entry point"},
         )
 
+    backplane: BackplaneInfo | None = transport.backplane(entry_point)
+    entry_slot = backplane.entry_module_slot if backplane is not None else None
+
+    root_attrs = module_attrs(root)
+    if entry_slot is not None:
+        # The adapter physically occupies a slot; record it there so that a
+        # live scan and a migrated snapshot describe the same chassis.
+        root_attrs["slot"] = entry_slot
     observations: list[RawObservation] = [
-        RawObservation(address="", kind="present", attrs=module_attrs(root))
+        RawObservation(address="", kind="present", attrs=root_attrs)
     ]
     seen_serials = {root.serial}
 
-    backplane: BackplaneInfo | None = transport.backplane(entry_point)
     known_size = bool(backplane and backplane.size)
     if backplane is not None and backplane.size:
         slot_count = backplane.size
@@ -87,7 +94,6 @@ def scan_chassis(
     else:
         slot_count = unknown_size_probe
 
-    entry_slot = backplane.entry_module_slot if backplane is not None else None
     present = 0
     empty = 0
     silent = 0

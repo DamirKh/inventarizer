@@ -34,6 +34,7 @@ from irt.db.diff import diff_last_scans
 from irt.db.projections import rebuild
 from irt.db.queries import (
     device_comments,
+    display_composition,
     list_systems,
     node_names,
     set_declared_value,
@@ -192,7 +193,7 @@ class MainWindow(QMainWindow):
             self.tree.addTopLevelItem(top)
             composition = {
                 row["address"]: row
-                for row in current_composition(self.conn, summary.system_id)
+                for row in display_composition(current_composition(self.conn, summary.system_id))
             }
             self._fill_children(top, summary.system_id, names, composition)
             top.setExpanded(True)
@@ -268,10 +269,10 @@ class MainWindow(QMainWindow):
             self.language, "no_response"
         )
 
-    def _composition(self) -> list[sqlite3.Row]:
+    def _composition(self) -> list[dict]:
         if self._system_id is None:
             return []
-        return current_composition(self.conn, self._system_id)
+        return display_composition(current_composition(self.conn, self._system_id))
 
     def _reload_table(self) -> None:
         exact = self._current is not None and self._current.get("node_kind") == "slot"

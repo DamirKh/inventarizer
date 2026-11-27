@@ -135,3 +135,39 @@ def scan_history(
         """,
         (system_id, limit),
     ).fetchall()
+
+
+def display_composition(rows) -> list[dict]:
+    """Move the entry adapter from the abstract root address to its real slot.
+
+    A live scan records the entry module at ``""`` (the chassis entry point),
+    while a migrated snapshot has it at ``bp/<slot>``. For the user both are
+    the same physical slot, so the UI shows the adapter there.
+    """
+    items = [dict(row) for row in rows]
+    occupied = {item["address"] for item in items if item["address"]}
+    result: list[dict] = []
+    for item in items:
+        if item["address"]:
+            result.append(item)
+            continue
+        attrs = _load_attrs(item.get("attrs_json"))
+        slot = attrs.get("slot")
+        if isinstance(slot, int) and 0 <= slot <= 254:
+            address = f"bp/{slot}"
+            if address not in occupied:
+                item["address"] = address
+                result.append(item)
+            continue
+        result.append(item)
+    return result
+
+
+def _load_attrs(text: str | None) -> dict:
+    if not text:
+        return {}
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}

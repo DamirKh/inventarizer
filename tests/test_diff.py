@@ -145,3 +145,26 @@ def test_node_names_come_from_declared_values(db, env, clock):
     )
 
     assert node_names(db) == {"nod-root": "Main chassis"}
+
+
+def test_entry_adapter_is_displayed_in_its_physical_slot():
+    from irt.db.queries import display_composition
+
+    rows = [
+        {"address": "", "attrs_json": '{"slot": 1, "serial": "AA"}', "device_id": "d1"},
+        {"address": "bp/2", "attrs_json": '{"serial": "BB"}', "device_id": "d2"},
+    ]
+    shown = display_composition(rows)
+    assert [row["address"] for row in shown] == ["bp/1", "bp/2"]
+
+
+def test_root_row_is_dropped_when_the_slot_is_already_occupied():
+    from irt.db.queries import display_composition
+
+    rows = [
+        {"address": "bp/1", "attrs_json": '{"serial": "BB"}', "device_id": "d2"},
+        {"address": "", "attrs_json": '{"slot": 1, "serial": "AA"}', "device_id": "d1"},
+    ]
+    shown = display_composition(rows)
+    assert len(shown) == 1
+    assert shown[0]["device_id"] == "d2"
