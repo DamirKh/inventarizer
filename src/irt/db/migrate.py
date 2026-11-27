@@ -388,12 +388,8 @@ def _migration_v7(conn: sqlite3.Connection) -> None:
                 break
 
 
-def _migration_v8(conn: sqlite3.Connection) -> None:
-    """Remove emulated chassis from assets; keep their nodes for routing.
-
-    The inverted serial was a CIP_IRT scanner workaround, not a device
-    property, so these rows must not be inventoried.
-    """
+def _remove_synthetic_chassis(conn: sqlite3.Connection) -> int:
+    """Delete emulated chassis assets; keep their nodes for routing."""
     ids = [
         row["device_id"]
         for row in conn.execute(
@@ -401,7 +397,7 @@ def _migration_v8(conn: sqlite3.Connection) -> None:
         )
     ]
     if not ids:
-        return
+        return 0
 
     placeholders = ",".join("?" * len(ids))
     for table in ("chassis_observation", "device_state", "placement"):
@@ -417,6 +413,57 @@ def _migration_v8(conn: sqlite3.Connection) -> None:
     )
     conn.execute("DROP TRIGGER IF EXISTS trg_device_no_delete")
     conn.execute(f"DELETE FROM device WHERE device_id IN ({placeholders})", ids)
+    return len(ids)
+
+
+def _migration_v8(conn: sqlite3.Connection) -> None:
+    """Remove emulated chassis from assets; keep their nodes for routing."""
+    _remove_synthetic_chassis(conn)
+
+
+def _migration_v9(conn: sqlite3.Connection) -> None:
+    """Finish the emulated-chassis cleanup with a same-scan adapter lookup.
+
+    Adapter and backplane observations belong to one scan; comparing by HLC
+    missed adapters observed later in the same scan. Detection now matches the
+    observation by scan_id, which is what the importer itself uses.
+    """
+    import json
+
+    from irt.domain.identity import is_inverted_serial
+
+    rows = conn.execute(
+        """
+        SELECT obs_id, scan_id, system_id, address, device_id, serial
+        FROM chassis_observation
+        WHERE device_id IS NOT NULL AND serial IS NOT NULL
+        """
+    ).fetchall()
+    if not rows:
+        return
+
+    conn.execute("DROP TRIGGER IF EXISTS trg_device_no_update")
+    for row in rows:
+        candidates = conn.execute(
+            "SELECT address, attrs_json FROM observation WHERE scan_id = ?",
+            (row["scan_id"],),
+        ).fetchall()
+        for observation in candidates:
+            address = observation["address"]
+            if address != row["address"] and _parent_address(address) != row["address"]:
+                continue
+            try:
+                attrs = json.loads(observation["attrs_json"] or "{}")
+            except json.JSONDecodeError:
+                continue
+            if is_inverted_serial(row["serial"], attrs.get("serial")):
+                conn.execute(
+                    "UPDATE device SET is_synthetic = 1 WHERE device_id = ?",
+                    (row["device_id"],),
+                )
+                break
+
+    _remove_synthetic_chassis(conn)
 
 
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
@@ -428,6 +475,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     6: _migration_v6,
     7: _migration_v7,
     8: _migration_v8,
+    9: _migration_v9,
 }
 
 

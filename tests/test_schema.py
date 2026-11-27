@@ -13,9 +13,9 @@ def table_names(conn) -> set[str]:
 
 
 def test_migrate_is_idempotent(db):
-    assert schema_version(db) == 8
-    assert migrate(db) == 8
-    assert schema_version(db) == 8
+    assert schema_version(db) == 9
+    assert migrate(db) == 9
+    assert schema_version(db) == 9
 
 
 def test_core_tables_exist(db):
@@ -207,4 +207,51 @@ def test_migration_v3_rebuilds_the_node_hierarchy(tmp_path):
     assert parents["bp/2"] == "n-root"
     assert parents["bp/2/cnet/1"] == "n-slot"
     assert parents["bp/2/cnet/1/bp/0"] == "n-cnet"
+    conn.close()
+
+
+def test_migration_v9_removes_a_missed_emulated_chassis(tmp_path):
+    from irt.db.connect import connect
+    from irt.db.repo import ensure_node, ensure_station, ensure_system
+
+    conn = connect(tmp_path / "v8.db")
+    migrate(conn, target=8)
+    ensure_station(conn, "sta", "Station", created_at=0)
+    ensure_system(conn, "sys", created_at=0)
+    ensure_node(conn, "n0", kind="chassis", address="", system_id="sys", created_at=0)
+    conn.execute(
+        "INSERT INTO scan (scan_id, station_id, system_id, started_at, finished_at, status) "
+        "VALUES ('scn', 'sta', 'sys', 0, 0, 'legacy')"
+    )
+    conn.execute(
+        """
+        INSERT INTO observation
+            (obs_id, scan_id, station_id, system_id, observed_at, hlc, address,
+             device_key, kind, attrs_json, attrs_hash)
+        VALUES ('o1', 'scn', 'sta', 'sys', 0, '000000000000000-000001', '',
+                'v:1:1C:010DE031', 'present',
+                '{"serial":"010de031","product_name":"1784-PCIC"}', 'h')
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO device (device_id, identity_key, kind, serial, created_at, first_seen_at)
+        VALUES ('d1', 'c:FEF21FCE', 'chassis', 'FEF21FCE', 0, 0)
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO chassis_observation
+            (obs_id, scan_id, station_id, system_id, address, device_id, serial,
+             size, major_rev, minor_rev, status, hlc, observed_at)
+        VALUES ('c1', 'scn', 'sta', 'sys', '', 'd1', 'FEF21FCE', NULL, 0, 0, NULL,
+                '000000000000000-000002', 0)
+        """
+    )
+
+    migrate(conn)
+
+    assert conn.execute("SELECT COUNT(*) FROM device WHERE device_id = 'd1'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM chassis_observation").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM node WHERE node_id = 'n0'").fetchone()[0] == 1
     conn.close()
