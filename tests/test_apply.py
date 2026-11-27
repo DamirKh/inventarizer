@@ -302,7 +302,7 @@ def test_chassis_facts_are_recorded_once_per_change(db, scan_env, clock):
     ).fetchone()[0] == 1
 
 
-def test_synthetic_chassis_is_marked_as_such(db, scan_env, clock):
+def test_emulated_chassis_is_excluded_from_assets(db, scan_env, clock):
     from irt.domain.models import ChassisRecord
 
     result = ScanResult(
@@ -320,7 +320,5 @@ def test_synthetic_chassis_is_marked_as_such(db, scan_env, clock):
         db, result, station_id=scan_env.station, system_id=scan_env.system, clock=clock
     )
 
-    device = db.execute(
-        "SELECT is_synthetic FROM device WHERE identity_key = 'c:FEF21FCE'"
-    ).fetchone()
-    assert device["is_synthetic"] == 1
+    assert db.execute("SELECT COUNT(*) FROM device WHERE kind = 'chassis'").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM chassis_observation").fetchone()[0] == 0

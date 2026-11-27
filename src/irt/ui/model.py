@@ -69,10 +69,7 @@ class CompositionModel(QAbstractTableModel):
         if column == "seen":
             return _format_time(row.get("observed_at"))
         if column == "kind":
-            kind = row.get("kind") or "module"
-            if kind == "chassis" and row.get("is_synthetic"):
-                return tr(self.language, "virtual_chassis")
-            return tr(self.language, kind)
+            return tr(self.language, row.get("kind") or "module")
         if column == "address" and row.get("kind") == "chassis" and not row.get("address"):
             return self.system_name
         if column == "firmware" and row.get("kind") == "chassis":

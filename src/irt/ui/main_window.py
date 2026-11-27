@@ -357,8 +357,6 @@ class MainWindow(QMainWindow):
         else:
             lines.append(f"{tr(self.language, 'firmware')}: {row.get('firmware') or '—'}")
         lines.append(f"{tr(self.language, 'status')}: {row.get('device_status') or '—'}")
-        if kind == "chassis" and row.get("is_synthetic"):
-            lines.append(tr(self.language, "virtual_note"))
         if row.get("device_id"):
             comment = self._comments.get(row["device_id"])
             if comment:
@@ -498,8 +496,6 @@ class MainWindow(QMainWindow):
             parts.append(f"S/N {chassis['serial']}")
         if chassis["major_rev"] is not None and chassis["minor_rev"] is not None:
             parts.append(f"rev {chassis['major_rev']}.{chassis['minor_rev']}")
-        if chassis["is_synthetic"]:
-            parts.append(tr(self.language, "virtual_chassis"))
         if not parts:
             return address or tr(self.language, "unknown")
         text = " · ".join(parts)

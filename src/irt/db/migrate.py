@@ -388,6 +388,37 @@ def _migration_v7(conn: sqlite3.Connection) -> None:
                 break
 
 
+def _migration_v8(conn: sqlite3.Connection) -> None:
+    """Remove emulated chassis from assets; keep their nodes for routing.
+
+    The inverted serial was a CIP_IRT scanner workaround, not a device
+    property, so these rows must not be inventoried.
+    """
+    ids = [
+        row["device_id"]
+        for row in conn.execute(
+            "SELECT device_id FROM device WHERE kind = 'chassis' AND is_synthetic = 1"
+        )
+    ]
+    if not ids:
+        return
+
+    placeholders = ",".join("?" * len(ids))
+    for table in ("chassis_observation", "device_state", "placement"):
+        conn.execute(f"DROP TRIGGER IF EXISTS trg_{table}_no_delete")
+        conn.execute(
+            f"DELETE FROM {table} WHERE device_id IN ({placeholders})", ids
+        )
+    conn.execute("DROP TRIGGER IF EXISTS trg_declared_no_delete")
+    conn.execute(
+        f"DELETE FROM declared WHERE entity_type = 'device' "
+        f"AND entity_id IN ({placeholders})",
+        ids,
+    )
+    conn.execute("DROP TRIGGER IF EXISTS trg_device_no_delete")
+    conn.execute(f"DELETE FROM device WHERE device_id IN ({placeholders})", ids)
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
@@ -396,6 +427,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     5: _migration_v5,
     6: _migration_v6,
     7: _migration_v7,
+    8: _migration_v8,
 }
 
 

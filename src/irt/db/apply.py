@@ -184,6 +184,10 @@ def apply_scan(
         )
 
         for chassis in result.chassis:
+            if chassis.is_synthetic:
+                # Emulated by an adapter (e.g. 1784-PCIC): the path is useful
+                # for routing, but there is no physical chassis to inventory.
+                continue
             identity = _chassis_identity(chassis, identities)
             chassis_device_id: str | None = None
             if identity is not None:

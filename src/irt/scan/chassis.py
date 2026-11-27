@@ -136,7 +136,10 @@ def scan_chassis(
     nodes.extend(RawNode(address=f"bp/{slot}", kind="slot") for slot in range(slot_count))
 
     chassis_records: tuple[ChassisRecord, ...] = ()
-    if backplane is not None:
+    emulated = backplane is not None and is_inverted_serial(
+        backplane.serial, root.serial
+    )
+    if backplane is not None and not emulated:
         chassis_records = (
             ChassisRecord(
                 address="",
@@ -145,7 +148,6 @@ def scan_chassis(
                 major_rev=backplane.major_rev,
                 minor_rev=backplane.minor_rev,
                 status=backplane.status,
-                is_synthetic=is_inverted_serial(backplane.serial, root.serial),
             ),
         )
 
@@ -159,6 +161,7 @@ def scan_chassis(
         status=status,
         stats={
             "entry_point": entry_point,
+            "emulated_backplane": emulated,
             "slots": slot_count,
             "backplane_size_known": known_size,
             "present": present,

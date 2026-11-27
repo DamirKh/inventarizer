@@ -227,9 +227,16 @@ def load_snapshot(
     if not backplanes_seen:
         snapshot.empty_addresses.extend(_empty_slots_from_backplanes(payload, snapshot))
     snapshot.empty_addresses = sorted(set(snapshot.empty_addresses))
-    snapshot.chassis = [
-        _with_virtual_flag(chassis, snapshot.modules) for chassis in snapshot.chassis
-    ]
+    kept_chassis: list[ChassisRecord] = []
+    for chassis in snapshot.chassis:
+        flagged = _with_virtual_flag(chassis, snapshot.modules)
+        if flagged.is_synthetic:
+            snapshot.warnings.append(
+                f"emulated chassis at {chassis.address!r} excluded from assets"
+            )
+            continue
+        kept_chassis.append(flagged)
+    snapshot.chassis = kept_chassis
     return snapshot
 
 

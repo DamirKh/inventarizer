@@ -338,5 +338,5 @@ def test_virtual_backplane_is_detected_by_inverted_serial(tmp_path):
     }
     snapshot = load_snapshot(write_snapshot(tmp_path / "P1.data", payload))
 
-    assert len(snapshot.chassis) == 1
-    assert snapshot.chassis[0].is_synthetic is True
+    assert snapshot.chassis == []
+    assert any("emulated chassis" in warning for warning in snapshot.warnings)

@@ -13,9 +13,9 @@ def table_names(conn) -> set[str]:
 
 
 def test_migrate_is_idempotent(db):
-    assert schema_version(db) == 7
-    assert migrate(db) == 7
-    assert schema_version(db) == 7
+    assert schema_version(db) == 8
+    assert migrate(db) == 8
+    assert schema_version(db) == 8
 
 
 def test_core_tables_exist(db):
