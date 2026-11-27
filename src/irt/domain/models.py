@@ -96,6 +96,18 @@ class DeclaredRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ChassisRecord:
+    """Facts reported by a chassis backplane object."""
+
+    address: str
+    serial: str | None = None
+    size: int | None = None
+    major_rev: int | None = None
+    minor_rev: int | None = None
+    status: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class NodeAddress:
     """A parsed CIP path segment, for example ``bp/5``."""
 

@@ -264,6 +264,36 @@ def append_placement(conn: sqlite3.Connection, record: PlacementRecord) -> None:
     )
 
 
+def append_chassis_observation(
+    conn: sqlite3.Connection,
+    *,
+    obs_id: str,
+    scan_id: str,
+    station_id: str,
+    system_id: str,
+    address: str,
+    hlc: str,
+    observed_at: int,
+    serial: str | None = None,
+    size: int | None = None,
+    major_rev: int | None = None,
+    minor_rev: int | None = None,
+    status: str | None = None,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO chassis_observation
+            (obs_id, scan_id, station_id, system_id, address, serial, size,
+             major_rev, minor_rev, status, hlc, observed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            obs_id, scan_id, station_id, system_id, address, serial, size,
+            major_rev, minor_rev, status, hlc, observed_at,
+        ),
+    )
+
+
 def append_declared(conn: sqlite3.Connection, record: DeclaredRecord) -> None:
     conn.execute(
         """

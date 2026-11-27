@@ -32,6 +32,7 @@ COUNTED_TABLES = (
     "device",
     "scan",
     "observation",
+    "chassis_observation",
     "device_state",
     "placement",
     "declared",
@@ -99,8 +100,9 @@ def cmd_station(_: argparse.Namespace) -> int:
 def cmd_migrate(args: argparse.Namespace) -> int:
     from irt.migrate.legacy import (
         LegacyFormatError,
+        backfill_chassis,
         discover_snapshots,
-        legacy_scan_exists,
+        find_scan_by_file,
         load_main_config,
         load_snapshot,
         migrate_comments,
@@ -166,7 +168,9 @@ def cmd_migrate(args: argparse.Namespace) -> int:
             created_at=snapshot.taken_at or now,
             author=settings.station_name,
         )
-        if legacy_scan_exists(conn, system_id, path.name):
+        existing = find_scan_by_file(conn, system_id, path.name)
+        if existing is not None:
+            backfill_chassis(conn, snapshot, existing, system_id=system_id)
             skipped += 1
             continue
         report = migrate_snapshot(

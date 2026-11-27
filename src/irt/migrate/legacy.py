@@ -27,11 +27,16 @@ from pathlib import Path
 
 from irt.db.apply import apply_scan, clock_physical
 from irt.db.projections import rebuild
-from irt.db.repo import append_declared, ensure_station, ensure_system_named
-from irt.domain.hlc import HLC
+from irt.db.repo import (
+    append_chassis_observation,
+    append_declared,
+    ensure_station,
+    ensure_system_named,
+)
+from irt.domain.hlc import HLC, encode
 from irt.domain.identity import normalize_serial
 from irt.domain.ids import new_id
-from irt.domain.models import DeclaredRecord
+from irt.domain.models import ChassisRecord, DeclaredRecord
 from irt.scan.address import AddressError, normalize
 from irt.scan.base import RawNode, RawObservation, ScanResult
 
@@ -80,6 +85,7 @@ class LegacySnapshot:
     system_name: str
     entry_point: str | None
     modules: list[LegacyModule] = field(default_factory=list)
+    chassis: list[ChassisRecord] = field(default_factory=list)
     empty_addresses: list[str] = field(default_factory=list)
     taken_at: int = 0
     warnings: list[str] = field(default_factory=list)
@@ -187,6 +193,16 @@ def load_snapshot(
                 snapshot.warnings.append(f"unsupported backplane path {raw_path!r}: {exc}")
                 continue
             size = _safe_size(module.get("size"))
+            snapshot.chassis.append(
+                ChassisRecord(
+                    address=chassis,
+                    serial=module.get("serial"),
+                    size=size or None,
+                    major_rev=module.get("major"),
+                    minor_rev=module.get("minor"),
+                    status=_status_hex(module.get("status")),
+                )
+            )
             for slot in range(size):
                 empty_candidates.append(f"{chassis}/bp/{slot}" if chassis else f"bp/{slot}")
             continue
@@ -251,6 +267,7 @@ def snapshot_to_scan(snapshot: LegacySnapshot, *, system_id: str) -> ScanResult:
         finished_at=snapshot.taken_at,
         observations=tuple(observations),
         nodes=tuple(_nodes_for(observations)),
+        chassis=tuple(snapshot.chassis),
         status="legacy",
         stats={
             "source": "legacy",
@@ -312,6 +329,59 @@ def migrate_snapshot(
     if refresh_projections:
         rebuild(conn)
     return report
+
+
+def find_scan_by_file(
+    conn: sqlite3.Connection, system_id: str, filename: str
+) -> sqlite3.Row | None:
+    rows = conn.execute(
+        "SELECT scan_id, station_id, finished_at, stats_json FROM scan "
+        "WHERE system_id = ? ORDER BY finished_at DESC",
+        (system_id,),
+    ).fetchall()
+    for row in rows:
+        try:
+            stats = json.loads(row["stats_json"] or "{}")
+        except json.JSONDecodeError:
+            continue
+        if stats.get("file") == filename:
+            return row
+    return None
+
+
+def backfill_chassis(
+    conn: sqlite3.Connection,
+    snapshot: LegacySnapshot,
+    scan_row: sqlite3.Row,
+    *,
+    system_id: str,
+) -> int:
+    """Add chassis facts to an already imported scan (schema v4 backfill)."""
+    existing = conn.execute(
+        "SELECT 1 FROM chassis_observation WHERE scan_id = ? LIMIT 1",
+        (scan_row["scan_id"],),
+    ).fetchone()
+    if existing is not None:
+        return 0
+    count = 0
+    for chassis in snapshot.chassis:
+        append_chassis_observation(
+            conn,
+            obs_id=new_id(),
+            scan_id=scan_row["scan_id"],
+            station_id=scan_row["station_id"],
+            system_id=system_id,
+            address=chassis.address,
+            serial=chassis.serial,
+            size=chassis.size,
+            major_rev=chassis.major_rev,
+            minor_rev=chassis.minor_rev,
+            status=chassis.status,
+            hlc=encode(scan_row["finished_at"], 0),
+            observed_at=scan_row["finished_at"],
+        )
+        count += 1
+    return count
 
 
 def legacy_scan_exists(

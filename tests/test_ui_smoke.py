@@ -14,6 +14,7 @@ from irt.db.apply import apply_scan
 from irt.db.connect import connect
 from irt.db.migrate import migrate
 from irt.db.repo import ensure_station, ensure_system
+from irt.domain.models import ChassisRecord
 from irt.scan.base import RawNode, RawObservation, ScanResult
 from irt.ui.main_window import MainWindow
 
@@ -46,6 +47,7 @@ def window(tmp_path):
             ),
         ),
         nodes=(RawNode(address="", kind="chassis"),),
+        chassis=(ChassisRecord(address="", serial="000930e7", size=4),),
         stats={"entry_point": "10.0.0.1"},
     )
     from irt.domain.hlc import HLC
@@ -69,6 +71,9 @@ def test_window_shows_the_system_and_its_devices(window):
     assert window.windowTitle()
     assert window.tree.topLevelItemCount() == 1
     assert window.model.rowCount() == 1
+    chassis = window.tree.topLevelItem(0).child(0)
+    assert "4" in chassis.text(1)
+    assert "S/N 000930e7" in chassis.text(1)
 
 
 def test_language_switch_reloads_the_model(window):

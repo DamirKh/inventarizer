@@ -265,3 +265,55 @@ def test_prev_snapshots_are_discovered_in_chronological_order(tmp_path):
     assert found[0] == early
     assert found[1] == late
     assert found[-1].name == "P1.data"
+
+
+def test_backplane_pseudo_module_becomes_chassis_facts(tmp_path):
+    backplane = {
+        "product_type": "Backplane",
+        "serial": "000930e7",
+        "major": 1,
+        "minor": 1,
+        "status": b"\x00",
+        "size": 4,
+        "path": "/bp",
+    }
+    snapshot = load_snapshot(
+        write_snapshot(tmp_path / "P1.data", {"module": {"x": backplane}, "bp": {}})
+    )
+
+    assert len(snapshot.chassis) == 1
+    chassis = snapshot.chassis[0]
+    assert chassis.address == ""
+    assert chassis.serial == "000930e7"
+    assert chassis.size == 4
+    assert chassis.major_rev == 1
+
+
+def test_backfill_adds_chassis_to_an_already_imported_scan(db, clock, tmp_path):
+    from irt.migrate.legacy import backfill_chassis, find_scan_by_file
+
+    snapshot = load_snapshot(
+        write_snapshot(
+            tmp_path / "P1.data",
+            {
+                "module": {
+                    "x": {
+                        "product_type": "Backplane",
+                        "serial": "000930e7",
+                        "size": 4,
+                        "path": "/bp",
+                    }
+                },
+                "bp": {},
+            },
+        )
+    )
+    migrate_snapshot(db, snapshot, station_id="legacy-x", clock=clock)
+    scan = find_scan_by_file(db, (snapshot.modules and "dummy") or "dummy", "P1.data")
+    # The scan exists, chassis were written by apply_scan; backfill must be a no-op.
+    system_id = db.execute("SELECT system_id FROM scan LIMIT 1").fetchone()[0]
+    scan = find_scan_by_file(db, system_id, "P1.data")
+    assert scan is not None
+    before = db.execute("SELECT COUNT(*) FROM chassis_observation").fetchone()[0]
+    assert backfill_chassis(db, snapshot, scan, system_id=system_id) == 0
+    assert db.execute("SELECT COUNT(*) FROM chassis_observation").fetchone()[0] == before

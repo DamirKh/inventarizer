@@ -33,6 +33,7 @@ from irt.db.clock import load_clock
 from irt.db.diff import diff_last_scans
 from irt.db.projections import rebuild
 from irt.db.queries import (
+    chassis_by_address,
     device_comments,
     display_composition,
     list_systems,
@@ -173,6 +174,10 @@ class MainWindow(QMainWindow):
         comments = device_comments(self.conn)
         self._names = names
         self._comments = comments
+        self._chassis = {
+            summary.system_id: chassis_by_address(self.conn, summary.system_id)
+            for summary in systems
+        }
 
         previous_system = self._system_id
         self.tree.blockSignals(True)
@@ -259,7 +264,7 @@ class MainWindow(QMainWindow):
 
     def _node_info(self, node: sqlite3.Row, composition: dict) -> str:
         if node["kind"] != "slot":
-            return node["address"]
+            return self._chassis_text(node["system_id"], node["address"])
         row = composition.get(node["address"])
         if row is None:
             return "—"
@@ -322,7 +327,15 @@ class MainWindow(QMainWindow):
         self.btn_comment.setEnabled(row is not None and bool(row.get("device_id")))
         self.btn_rename.setEnabled(self._current is not None)
         if row is None:
-            self.detail.setPlainText(tr(self.language, "select_device"))
+            current = self._current or {}
+            if current.get("node_kind") in ("chassis", "segment"):
+                self.detail.setPlainText(
+                    self._chassis_text(
+                        current.get("system_id", ""), current.get("address", "")
+                    )
+                )
+            else:
+                self.detail.setPlainText(tr(self.language, "select_device"))
             return
         lines = [
             f"{tr(self.language, 'address')}: {row.get('address') or tr(self.language, 'system')}",
@@ -457,6 +470,23 @@ class MainWindow(QMainWindow):
         if message == "pycomm3":
             message = tr(self.language, "pycomm3_missing")
         QMessageBox.critical(self, tr(self.language, "scan_failed"), message)
+
+
+    def _chassis_text(self, system_id: str, address: str) -> str:
+        chassis = self._chassis.get(system_id, {}).get(address)
+        if chassis is None:
+            return address or tr(self.language, "unknown")
+        parts: list[str] = []
+        if chassis["size"]:
+            parts.append(f"{chassis['size']} {tr(self.language, 'slots')}")
+        if chassis["serial"]:
+            parts.append(f"S/N {chassis['serial']}")
+        if chassis["major_rev"] is not None and chassis["minor_rev"] is not None:
+            parts.append(f"rev {chassis['major_rev']}.{chassis['minor_rev']}")
+        if not parts:
+            return address or tr(self.language, "unknown")
+        text = " · ".join(parts)
+        return f"{address}: {text}" if address else text
 
 
 def _unknown(language: str) -> str:

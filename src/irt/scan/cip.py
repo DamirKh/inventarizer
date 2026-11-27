@@ -119,6 +119,9 @@ class Pycomm3Transport(ChassisTransport):
             size=size,
             serial=f"{data['serial_no']:08x}",
             entry_module_slot=data.get("mod_addr"),
+            major_rev=data.get("major_rev"),
+            minor_rev=data.get("minor_rev"),
+            status=bytes(data.get("bp_status", b"")).hex() or None,
         )
 
     @staticmethod

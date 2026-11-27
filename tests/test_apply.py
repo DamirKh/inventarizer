@@ -256,3 +256,31 @@ def test_remote_chassis_hierarchy_is_preserved(db, scan_env, clock):
         by_address["bp/2/cnet/1/bp/0"]["parent_id"]
         == by_address["bp/2/cnet/1"]["node_id"]
     )
+
+
+def test_chassis_facts_are_recorded_once_per_change(db, scan_env, clock):
+    from irt.domain.models import ChassisRecord
+
+    result = ScanResult(
+        system_id="sys-1",
+        started_at=1_700_000_000_000,
+        finished_at=1_700_000_000_500,
+        observations=(RawObservation(address="", kind="present", attrs=module("AA")),),
+        nodes=(RawNode(address="", kind="chassis"),),
+        chassis=(
+            ChassisRecord(
+                address="", serial="000930e7", size=10, major_rev=1, minor_rev=1, status="00"
+            ),
+        ),
+        stats={"entry_point": "10.0.0.1"},
+    )
+
+    apply(db, scan_env, clock, result)
+    apply(db, scan_env, clock, result)
+
+    rows = db.execute("SELECT * FROM chassis_observation").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["size"] == 10
+    assert rows[0]["serial"] == "000930e7"
+    current = db.execute("SELECT * FROM v_chassis_current").fetchone()
+    assert current["address"] == ""

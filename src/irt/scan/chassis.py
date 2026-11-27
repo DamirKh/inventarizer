@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 
+from irt.domain.models import ChassisRecord
 from irt.scan.base import (
     BackplaneInfo,
     CancelToken,
@@ -133,12 +134,26 @@ def scan_chassis(
     nodes: list[RawNode] = [RawNode(address="", kind="chassis")]
     nodes.extend(RawNode(address=f"bp/{slot}", kind="slot") for slot in range(slot_count))
 
+    chassis_records: tuple[ChassisRecord, ...] = ()
+    if backplane is not None:
+        chassis_records = (
+            ChassisRecord(
+                address="",
+                serial=backplane.serial or None,
+                size=backplane.size,
+                major_rev=backplane.major_rev,
+                minor_rev=backplane.minor_rev,
+                status=backplane.status,
+            ),
+        )
+
     return ScanResult(
         system_id=system_id,
         started_at=started_at,
         finished_at=now_ms(),
         observations=tuple(observations),
         nodes=tuple(nodes),
+        chassis=chassis_records,
         status=status,
         stats={
             "entry_point": entry_point,

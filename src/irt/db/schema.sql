@@ -148,6 +148,36 @@ CREATE TABLE declared (
 
 CREATE INDEX ix_declared_entity ON declared(entity_type, entity_id, field, hlc DESC);
 
+-- Facts about a chassis itself (backplane object), as opposed to modules.
+CREATE TABLE chassis_observation (
+    obs_id      TEXT PRIMARY KEY,
+    scan_id     TEXT NOT NULL REFERENCES scan(scan_id),
+    station_id  TEXT NOT NULL REFERENCES station(station_id),
+    system_id   TEXT NOT NULL REFERENCES system(system_id),
+    address     TEXT NOT NULL,
+    serial      TEXT,
+    size        INTEGER,
+    major_rev   INTEGER,
+    minor_rev   INTEGER,
+    status      TEXT,
+    hlc         TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    UNIQUE (scan_id, address)
+) STRICT;
+
+CREATE INDEX ix_chassis_address ON chassis_observation(system_id, address, hlc DESC);
+
+CREATE VIEW v_chassis_current AS
+SELECT obs_id, scan_id, station_id, system_id, address, serial, size,
+       major_rev, minor_rev, status, hlc, observed_at
+FROM (
+    SELECT c.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY system_id, address ORDER BY hlc DESC, station_id DESC
+           ) AS rn
+    FROM chassis_observation c
+) WHERE rn = 1;
+
 -- ---------------------------------------------------------------------------
 -- Expectations from an L5X project (append-only, synchronised)
 -- ---------------------------------------------------------------------------

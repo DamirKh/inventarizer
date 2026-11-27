@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from irt.domain.models import Kind, ScanStatus
+from irt.domain.models import ChassisRecord, Kind, ScanStatus
 
 ProgressFn = Callable[[str], None]
 
@@ -43,6 +43,9 @@ class BackplaneInfo:
     size: int | None
     serial: str
     entry_module_slot: int | None = None
+    major_rev: int | None = None
+    minor_rev: int | None = None
+    status: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +73,7 @@ class ScanResult:
     finished_at: int
     observations: tuple[RawObservation, ...] = ()
     nodes: tuple[RawNode, ...] = ()
+    chassis: tuple[ChassisRecord, ...] = ()
     status: ScanStatus = "ok"
     stats: Mapping[str, Any] = field(default_factory=dict)
 

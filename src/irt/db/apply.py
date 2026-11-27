@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from irt.db.connect import transaction
 from irt.db.projections import rebuild
 from irt.db.repo import (
+    append_chassis_observation,
     append_device_state,
     append_placement,
     ensure_device,
@@ -49,6 +50,7 @@ class ApplySummary:
     devices_created: int = 0
     state_changes: int = 0
     placement_changes: int = 0
+    chassis_changes: int = 0
     conflicts: int = 0
 
 
@@ -175,6 +177,43 @@ def apply_scan(
         summary.observations = record_scan(
             conn, scan, drafts, clock=clock, event_time=event_time
         )
+
+        for chassis in result.chassis:
+            previous = conn.execute(
+                """
+                SELECT serial, size, major_rev, minor_rev, status
+                FROM chassis_observation
+                WHERE system_id = ? AND address = ?
+                  AND (? IS NULL OR hlc <= ?)
+                ORDER BY hlc DESC, station_id DESC
+                LIMIT 1
+                """,
+                (system_id, chassis.address, cutoff, cutoff),
+            ).fetchone()
+            if previous is not None and (
+                previous["serial"] == chassis.serial
+                and previous["size"] == chassis.size
+                and previous["major_rev"] == chassis.major_rev
+                and previous["minor_rev"] == chassis.minor_rev
+                and previous["status"] == chassis.status
+            ):
+                continue
+            append_chassis_observation(
+                conn,
+                obs_id=new_id(),
+                scan_id=summary.scan_id,
+                station_id=station_id,
+                system_id=system_id,
+                address=chassis.address,
+                serial=chassis.serial,
+                size=chassis.size,
+                major_rev=chassis.major_rev,
+                minor_rev=chassis.minor_rev,
+                status=chassis.status,
+                hlc=clock.now(event_time),
+                observed_at=result.finished_at,
+            )
+            summary.chassis_changes += 1
 
         for device_key, candidates in conflicts:
             record_identity_conflict(

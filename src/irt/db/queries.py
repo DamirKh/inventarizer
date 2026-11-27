@@ -82,6 +82,15 @@ def device_comments(conn: sqlite3.Connection) -> dict[str, str]:
     return {row["entity_id"]: _json_text(row["value_json"]) for row in rows}
 
 
+def chassis_by_address(
+    conn: sqlite3.Connection, system_id: str
+) -> dict[str, sqlite3.Row]:
+    rows = conn.execute(
+        "SELECT * FROM v_chassis_current WHERE system_id = ?", (system_id,)
+    ).fetchall()
+    return {row["address"]: row for row in rows}
+
+
 def system_nodes(conn: sqlite3.Connection, system_id: str) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT * FROM node WHERE system_id = ? ORDER BY address", (system_id,)

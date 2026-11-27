@@ -27,6 +27,7 @@ APPEND_ONLY_TABLES = (
     "device_state",
     "placement",
     "declared",
+    "chassis_observation",
     "l5x_import",
     "expectation",
 )
@@ -116,10 +117,47 @@ def _migration_v3(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migration_v4(conn: sqlite3.Connection) -> None:
+    """Chassis facts (size, serial, revision) get their own append-only log."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS chassis_observation (
+            obs_id      TEXT PRIMARY KEY,
+            scan_id     TEXT NOT NULL REFERENCES scan(scan_id),
+            station_id  TEXT NOT NULL REFERENCES station(station_id),
+            system_id   TEXT NOT NULL REFERENCES system(system_id),
+            address     TEXT NOT NULL,
+            serial      TEXT,
+            size        INTEGER,
+            major_rev   INTEGER,
+            minor_rev   INTEGER,
+            status      TEXT,
+            hlc         TEXT NOT NULL,
+            observed_at INTEGER NOT NULL,
+            UNIQUE (scan_id, address)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS ix_chassis_address
+            ON chassis_observation(system_id, address, hlc DESC);
+        CREATE VIEW IF NOT EXISTS v_chassis_current AS
+        SELECT obs_id, scan_id, station_id, system_id, address, serial, size,
+               major_rev, minor_rev, status, hlc, observed_at
+        FROM (
+            SELECT c.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY system_id, address
+                       ORDER BY hlc DESC, station_id DESC
+                   ) AS rn
+            FROM chassis_observation c
+        ) WHERE rn = 1;
+        """
+    )
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
     3: _migration_v3,
+    4: _migration_v4,
 }
 
 
