@@ -232,6 +232,12 @@ class LocationsDialog(QDialog):
         self.reload()
 
     def reload(self) -> None:
+        from irt.ui.busy import busy
+
+        with busy(self):
+            self._reload()
+
+    def _reload(self) -> None:
         from irt.db.projections import rebuild
         from irt.db.queries import location_catalog
 
@@ -282,19 +288,22 @@ class LocationsDialog(QDialog):
         )
         if not ok or not name.strip():
             return
+        from irt.ui.busy import busy
+
         clock = self._clock()
-        create_container(
-            self.conn,
-            system_id=self.system_id,
-            kind="room",
-            name=name.strip(),
-            parent_id=None,
-            station_id=self.settings.station_id,
-            hlc=clock.now(),
-            created_at=int(time.time() * 1000),
-            author=self.settings.station_name,
-        )
-        self.reload()
+        with busy(self):
+            create_container(
+                self.conn,
+                system_id=self.system_id,
+                kind="room",
+                name=name.strip(),
+                parent_id=None,
+                station_id=self.settings.station_id,
+                hlc=clock.now(),
+                created_at=int(time.time() * 1000),
+                author=self.settings.station_name,
+            )
+            self.reload()
 
     def add_rack(self) -> None:
         from irt.db.repo import create_container
@@ -310,19 +319,22 @@ class LocationsDialog(QDialog):
         )
         if not ok or not name.strip():
             return
+        from irt.ui.busy import busy
+
         clock = self._clock()
-        create_container(
-            self.conn,
-            system_id=self.system_id,
-            kind="rack",
-            name=name.strip(),
-            parent_id=selected["node_id"],
-            station_id=self.settings.station_id,
-            hlc=clock.now(),
-            created_at=int(time.time() * 1000),
-            author=self.settings.station_name,
-        )
-        self.reload()
+        with busy(self):
+            create_container(
+                self.conn,
+                system_id=self.system_id,
+                kind="rack",
+                name=name.strip(),
+                parent_id=selected["node_id"],
+                station_id=self.settings.station_id,
+                hlc=clock.now(),
+                created_at=int(time.time() * 1000),
+                author=self.settings.station_name,
+            )
+            self.reload()
 
     def rename_selected(self) -> None:
         from irt.db.repo import append_declared
@@ -340,22 +352,25 @@ class LocationsDialog(QDialog):
         )
         if not ok or not name.strip():
             return
+        from irt.ui.busy import busy
+
         clock = self._clock()
-        append_declared(
-            self.conn,
-            DeclaredRecord(
-                dec_id=new_id(),
-                entity_type="node",
-                entity_id=selected["node_id"],
-                field="name",
-                value=name.strip(),
-                hlc=clock.now(),
-                station_id=self.settings.station_id,
-                created_at=int(time.time() * 1000),
-                author=self.settings.station_name,
-            ),
-        )
-        self.reload()
+        with busy(self):
+            append_declared(
+                self.conn,
+                DeclaredRecord(
+                    dec_id=new_id(),
+                    entity_type="node",
+                    entity_id=selected["node_id"],
+                    field="name",
+                    value=name.strip(),
+                    hlc=clock.now(),
+                    station_id=self.settings.station_id,
+                    created_at=int(time.time() * 1000),
+                    author=self.settings.station_name,
+                ),
+            )
+            self.reload()
 
 
     def move_rack(self) -> None:
@@ -383,15 +398,18 @@ class LocationsDialog(QDialog):
         )
         if not ok:
             return
+        from irt.ui.busy import busy
+
         room_id = options[labels.index(label)][0]
         clock = self._clock()
-        set_rack_room(
-            self.conn,
-            rack_id=selected["node_id"],
-            room_id=room_id,
-            station_id=self.settings.station_id,
-            hlc=clock.now(),
-            created_at=int(time.time() * 1000),
-            author=self.settings.station_name,
-        )
-        self.reload()
+        with busy(self):
+            set_rack_room(
+                self.conn,
+                rack_id=selected["node_id"],
+                room_id=room_id,
+                station_id=self.settings.station_id,
+                hlc=clock.now(),
+                created_at=int(time.time() * 1000),
+                author=self.settings.station_name,
+            )
+            self.reload()

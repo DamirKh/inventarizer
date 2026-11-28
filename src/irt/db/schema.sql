@@ -293,6 +293,7 @@ CREATE TABLE proj_device_current (
     firmware   TEXT,
     hw_rev     TEXT,
     status     TEXT,
+    size       INTEGER,
     valid_from INTEGER NOT NULL,
     hlc        TEXT NOT NULL,
     source     TEXT NOT NULL

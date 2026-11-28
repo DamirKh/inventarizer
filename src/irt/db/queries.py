@@ -196,10 +196,14 @@ def chassis_by_address(
 ) -> dict[str, sqlite3.Row]:
     rows = conn.execute(
         """
-        SELECT ch.*, d.is_synthetic
-        FROM v_chassis_current ch
-        LEFT JOIN device d ON d.device_id = ch.device_id
-        WHERE ch.system_id = ?
+        SELECT c.*, d.is_synthetic
+        FROM chassis_observation c
+        LEFT JOIN device d ON d.device_id = c.device_id
+        WHERE c.system_id = ?
+          AND c.hlc = (
+              SELECT MAX(x.hlc) FROM chassis_observation x
+              WHERE x.system_id = c.system_id AND x.address = c.address
+          )
         """,
         (system_id,),
     ).fetchall()
@@ -286,7 +290,7 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
                o.scan_id
         FROM proj_observed_current o
         LEFT JOIN device d ON d.device_id = o.device_id
-        LEFT JOIN v_device_state_current c ON c.device_id = o.device_id
+        LEFT JOIN proj_device_current c ON c.device_id = o.device_id
         WHERE o.system_id = ?
         """,
         (system_id,),
@@ -314,7 +318,7 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
                ch.scan_id
         FROM v_chassis_current ch
         LEFT JOIN device d ON d.device_id = ch.device_id
-        LEFT JOIN v_device_state_current c ON c.device_id = ch.device_id
+        LEFT JOIN proj_device_current c ON c.device_id = ch.device_id
         LEFT JOIN v_latest_expectation e
                ON e.system_id = ch.system_id AND e.address = ch.address
         WHERE ch.system_id = ?

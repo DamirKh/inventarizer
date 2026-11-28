@@ -47,6 +47,7 @@ from irt.db.queries import (
     system_nodes,
 )
 from irt.db.repo import set_node_location
+from irt.ui.busy import busy
 from irt.ui.dialogs import DiffDialog, ScanDialog
 from irt.ui.i18n import LANGUAGES, tr
 from irt.ui.model import COLUMNS, CompositionModel, SearchProxy
@@ -229,6 +230,10 @@ class MainWindow(QMainWindow):
 
     # -- data ---------------------------------------------------------------
     def refresh(self) -> None:
+        with busy(self):
+            self._refresh_now()
+
+    def _refresh_now(self) -> None:
         rebuild(self.conn)
         systems = list_systems(self.conn)
         names = node_names(self.conn)

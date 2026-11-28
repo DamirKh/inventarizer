@@ -626,6 +626,12 @@ def _migration_v11(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migration_v12(conn: sqlite3.Connection) -> None:
+    """Carry the chassis size in the current-device projection."""
+    if not _has_column(conn, "proj_device_current", "size"):
+        conn.execute("ALTER TABLE proj_device_current ADD COLUMN size INTEGER")
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
@@ -638,6 +644,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     9: _migration_v9,
     10: _migration_v10,
     11: _migration_v11,
+    12: _migration_v12,
 }
 
 
