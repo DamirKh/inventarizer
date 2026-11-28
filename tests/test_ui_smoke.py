@@ -105,3 +105,30 @@ def test_type_column_stays_resizable(window):
         header.sectionResizeMode(COLUMNS.index("model"))
         == QHeaderView.ResizeMode.Stretch
     )
+
+
+def test_locations_dialog_shows_a_freshly_created_room(window):
+    from irt.db.clock import load_clock
+    from irt.db.repo import create_container
+    from irt.ui.dialogs import LocationsDialog
+
+    clock = load_clock(window.conn, "sta-a")
+    create_container(
+        window.conn,
+        system_id="sys-1",
+        kind="room",
+        name="Room X",
+        parent_id=None,
+        station_id="sta-a",
+        hlc=clock.now(),
+        created_at=1,
+    )
+
+    dialog = LocationsDialog("ru", window.conn, window.settings, "sys-1")
+    labels = [
+        dialog.tree.topLevelItem(index).text(0)
+        for index in range(dialog.tree.topLevelItemCount())
+    ]
+    dialog.close()
+
+    assert "Room X" in labels

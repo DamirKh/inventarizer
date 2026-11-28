@@ -232,8 +232,12 @@ class LocationsDialog(QDialog):
         self.reload()
 
     def reload(self) -> None:
+        from irt.db.projections import rebuild
         from irt.db.queries import location_catalog
 
+        # Declared values are read through a projection: refresh it, otherwise
+        # a freshly created room has no name and cannot be picked.
+        rebuild(self.conn)
         items = location_catalog(self.conn, self.system_id)
         rooms = [item for item in items if item["kind"] == "room"]
         racks = [item for item in items if item["kind"] == "rack"]
