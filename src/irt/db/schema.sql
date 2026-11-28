@@ -39,7 +39,7 @@ CREATE TABLE node (
     parent_id  TEXT REFERENCES node(node_id),
     kind       TEXT NOT NULL CHECK (kind IN (
                    'system', 'chassis', 'slot', 'segment', 'warehouse', 'shelf',
-                   'rack', 'panel')),
+                   'room', 'rack', 'panel')),
     address    TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     CHECK ((kind IN ('warehouse', 'shelf')) = (system_id IS NULL)),

@@ -530,6 +530,102 @@ def _migration_v10(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_v11(conn: sqlite3.Connection) -> None:
+    """Rooms above racks, and bindings become a chassis location attribute.
+
+    Location is no longer a tree parent: it is stored as a declared value on
+    the chassis node so the logical tree never changes when a chassis moves.
+    """
+    import json
+
+    schema = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'node'"
+    ).fetchone()
+    if schema is None or "'room'" not in schema["sql"]:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            conn.executescript(
+                """
+                BEGIN;
+                DROP TABLE IF EXISTS node_v11;
+                CREATE TABLE node_v11 (
+                    node_id    TEXT PRIMARY KEY,
+                    system_id  TEXT REFERENCES system(system_id),
+                    parent_id  TEXT REFERENCES node_v11(node_id),
+                    kind       TEXT NOT NULL CHECK (kind IN (
+                                   'system', 'chassis', 'slot', 'segment',
+                                   'warehouse', 'shelf', 'room', 'rack', 'panel')),
+                    address    TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    CHECK ((kind IN ('warehouse', 'shelf')) = (system_id IS NULL)),
+                    UNIQUE (system_id, address)
+                ) STRICT;
+                INSERT INTO node_v11
+                    (node_id, system_id, parent_id, kind, address, created_at)
+                SELECT node_id, system_id, parent_id, kind, address, created_at
+                FROM node;
+                DROP TABLE node;
+                ALTER TABLE node_v11 RENAME TO node;
+                CREATE INDEX ix_node_parent ON node(parent_id);
+                COMMIT;
+                """
+            )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+
+    bindings = conn.execute(
+        """
+        SELECT b.node_id, b.container_id, b.hlc, b.station_id, b.author, b.created_at
+        FROM v_node_binding_current b
+        WHERE b.container_id IS NOT NULL
+        """
+    ).fetchall()
+    for binding in bindings:
+        container = conn.execute(
+            "SELECT node_id, kind, parent_id FROM node WHERE node_id = ?",
+            (binding["container_id"],),
+        ).fetchone()
+        if container is None:
+            continue
+        target = container
+        if container["kind"] == "panel" and container["parent_id"]:
+            parent = conn.execute(
+                "SELECT node_id, kind FROM node WHERE node_id = ?",
+                (container["parent_id"],),
+            ).fetchone()
+            if parent is not None and parent["kind"] == "rack":
+                target = parent
+        if target["kind"] != "rack":
+            continue
+        existing = conn.execute(
+            """
+            SELECT 1 FROM declared
+            WHERE entity_type = 'node' AND entity_id = ? AND field = 'location'
+            LIMIT 1
+            """,
+            (binding["node_id"],),
+        ).fetchone()
+        if existing is not None:
+            continue
+        conn.execute(
+            """
+            INSERT INTO declared
+                (dec_id, entity_type, entity_id, field, value_json, hlc,
+                 station_id, author, created_at)
+            VALUES (?, 'node', ?, 'location', ?, ?, ?, ?, ?)
+            """,
+            (
+                f"migrated-{binding['node_id']}-{binding['hlc']}",
+                binding["node_id"],
+                json.dumps(target["node_id"]),
+                binding["hlc"],
+                binding["station_id"],
+                binding["author"],
+                binding["created_at"],
+            ),
+        )
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
@@ -541,6 +637,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     8: _migration_v8,
     9: _migration_v9,
     10: _migration_v10,
+    11: _migration_v11,
 }
 
 

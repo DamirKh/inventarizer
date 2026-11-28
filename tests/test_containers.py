@@ -81,3 +81,85 @@ def test_migration_v10_allows_rack_and_panel_nodes(tmp_path):
 
 def test_clock_is_not_required_for_container_queries(db, env):
     assert load_clock(db, env.station) is not None
+
+
+def test_node_location_is_stored_and_cleared(db, env, clock):
+    from irt.db.queries import node_locations
+    from irt.db.repo import set_node_location
+
+    rack = create_container(
+        db, system_id=env.system, kind="rack", name="Rack A", parent_id=None,
+        station_id=env.station, hlc=clock.now(), created_at=env.now,
+    )
+    set_node_location(
+        db, node_id="nod-root", rack_id=rack, station_id=env.station,
+        hlc=clock.now(), created_at=env.now,
+    )
+    from irt.db.projections import rebuild
+
+    rebuild(db)
+    assert node_locations(db, env.system) == {"nod-root": rack}
+
+    set_node_location(
+        db, node_id="nod-root", rack_id=None, station_id=env.station,
+        hlc=clock.now(), created_at=env.now,
+    )
+    rebuild(db)
+    assert node_locations(db, env.system) == {"nod-root": None}
+
+
+def test_rack_room_is_an_attribute(db, env, clock):
+    from irt.db.queries import location_catalog
+    from irt.db.repo import set_rack_room
+
+    room = create_container(
+        db, system_id=env.system, kind="room", name="Room A", parent_id=None,
+        station_id=env.station, hlc=clock.now(), created_at=env.now,
+    )
+    rack = create_container(
+        db, system_id=env.system, kind="rack", name="Rack A", parent_id=room,
+        station_id=env.station, hlc=clock.now(), created_at=env.now,
+    )
+    from irt.db.projections import rebuild
+
+    rebuild(db)
+    catalog = {item["node_id"]: item for item in location_catalog(db, env.system)}
+    assert catalog[rack]["room_id"] == room
+
+    set_rack_room(
+        db, rack_id=rack, room_id=None, station_id=env.station,
+        hlc=clock.now(), created_at=env.now,
+    )
+    rebuild(db)
+    catalog = {item["node_id"]: item for item in location_catalog(db, env.system)}
+    assert catalog[rack]["room_id"] is None
+
+
+def test_migration_v11_converts_a_binding_into_location(tmp_path):
+    from irt.db.connect import connect
+    from irt.db.repo import bind_node, ensure_node, ensure_station, ensure_system
+
+    conn = connect(tmp_path / "v10.db")
+    migrate(conn, target=10)
+    ensure_station(conn, "sta", "Station", created_at=0)
+    ensure_system(conn, "sys", created_at=0)
+    ensure_node(conn, "chassis", kind="chassis", address="", system_id="sys", created_at=0)
+    ensure_node(conn, "rack", kind="rack", address="rack:1", system_id="sys", created_at=0)
+    bind_node(
+        conn,
+        node_id="chassis",
+        container_id="rack",
+        station_id="sta",
+        hlc="000000000000001-000000",
+        created_at=0,
+    )
+
+    migrate(conn)
+
+    row = conn.execute(
+        "SELECT value_json FROM declared WHERE entity_type='node' "
+        "AND entity_id='chassis' AND field='location'"
+    ).fetchone()
+    assert row is not None
+    assert row["value_json"] == '"rack"'
+    conn.close()

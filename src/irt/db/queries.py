@@ -85,15 +85,73 @@ def device_comments(conn: sqlite3.Connection) -> dict[str, str]:
 def containers(conn: sqlite3.Connection, system_id: str) -> list[sqlite3.Row]:
     return conn.execute(
         """
-        SELECT n.*, d.value_json AS name_json
+        SELECT n.*, d.value_json AS name_json,
+               (SELECT r.value_json FROM proj_declared_latest r
+                 WHERE r.entity_type = 'node' AND r.entity_id = n.node_id
+                   AND r.field = 'room') AS room_json
         FROM node n
         LEFT JOIN proj_declared_latest d
                ON d.entity_type = 'node' AND d.entity_id = n.node_id AND d.field = 'name'
-        WHERE n.system_id = ? AND n.kind IN ('rack', 'panel')
+        WHERE n.system_id = ? AND n.kind IN ('room', 'rack', 'panel')
         ORDER BY n.kind, n.created_at
         """,
         (system_id,),
     ).fetchall()
+
+
+def location_catalog(conn: sqlite3.Connection, system_id: str) -> list[dict]:
+    """Rooms and racks with names and resolved room membership."""
+    nodes = {node["node_id"]: node for node in system_nodes(conn, system_id)}
+    catalog: list[dict] = []
+    for row in containers(conn, system_id):
+        item = dict(row)
+        item["name"] = _json_text(item.get("name_json"))
+        if item["kind"] == "rack":
+            if item.get("room_json") is None:
+                room_id = None
+                parent = nodes.get(item["parent_id"] or "")
+                if parent is not None and parent["kind"] == "room":
+                    room_id = parent["node_id"]
+            else:
+                room_id = _json_id(item["room_json"])
+            item["room_id"] = room_id
+        else:
+            item["room_id"] = None
+        catalog.append(item)
+    return catalog
+
+
+def _json_id(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, str) else None
+
+
+def node_locations(
+    conn: sqlite3.Connection, system_id: str
+) -> dict[str, str | None]:
+    """Current rack id per chassis node (NULL means explicitly cleared)."""
+    rows = conn.execute(
+        """
+        SELECT d.entity_id, d.value_json
+        FROM proj_declared_latest d
+        JOIN node n ON n.node_id = d.entity_id
+        WHERE d.entity_type = 'node' AND d.field = 'location'
+          AND n.system_id = ?
+        """,
+        (system_id,),
+    ).fetchall()
+    result: dict[str, str | None] = {}
+    for row in rows:
+        try:
+            result[row["entity_id"]] = json.loads(row["value_json"])
+        except (TypeError, json.JSONDecodeError):
+            result[row["entity_id"]] = None
+    return result
 
 
 def container_bindings(conn: sqlite3.Connection, system_id: str) -> dict[str, str | None]:

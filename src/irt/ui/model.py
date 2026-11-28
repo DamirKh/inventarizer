@@ -17,7 +17,8 @@ from irt.ui.i18n import tr
 
 COLUMNS = (
     "address",
-    "container",
+    "room",
+    "rack",
     "kind",
     "model",
     "serial",
@@ -121,7 +122,17 @@ def _kind_label(language: str, kind: str | None) -> str:
 class SearchProxy(QSortFilterProxyModel):
     """Case-insensitive search over the visible composition fields."""
 
-    _FIELDS = ("address", "kind", "model", "serial", "firmware", "status", "vendor")
+    _FIELDS = (
+        "address",
+        "room",
+        "rack",
+        "kind",
+        "model",
+        "serial",
+        "firmware",
+        "status",
+        "vendor",
+    )
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)

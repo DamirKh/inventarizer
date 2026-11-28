@@ -35,19 +35,18 @@ from irt.db.diff import diff_last_scans
 from irt.db.projections import rebuild
 from irt.db.queries import (
     chassis_by_address,
-    container_bindings,
-    container_path,
-    containers,
     device_comments,
     display_composition,
     inventory,
     list_systems,
+    location_catalog,
+    node_locations,
     node_names,
     set_declared_value,
     system_nodes,
 )
-from irt.db.repo import bind_node, create_container
-from irt.ui.dialogs import DiffDialog, MoveDialog, ScanDialog
+from irt.db.repo import set_node_location
+from irt.ui.dialogs import DiffDialog, ScanDialog
 from irt.ui.i18n import LANGUAGES, tr
 from irt.ui.model import COLUMNS, CompositionModel, SearchProxy
 from irt.ui.worker import ScanWorker
@@ -82,15 +81,17 @@ class MainWindow(QMainWindow):
         self.action_scan = self.toolbar.addAction("", self.start_scan)
         self.action_diff = self.toolbar.addAction("", self.show_diff)
         self.toolbar.addSeparator()
-        self.action_rack = self.toolbar.addAction("", self.add_rack)
-        self.action_panel = self.toolbar.addAction("", self.add_panel)
-        self.action_move = self.toolbar.addAction("", self.move_selected)
+        self.action_locations = self.toolbar.addAction("", self.manage_locations)
         self.toolbar.addSeparator()
 
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.proxy.set_search)
         self.toolbar.addWidget(self.search)
+
+        self.location_combo = QComboBox()
+        self.location_combo.currentIndexChanged.connect(self._location_changed)
+        self.toolbar.addWidget(self.location_combo)
 
         self.lang_combo = QComboBox()
         for code, label in LANGUAGES.items():
@@ -120,6 +121,17 @@ class MainWindow(QMainWindow):
         self.btn_rename.clicked.connect(self.rename_selected)
         self.btn_comment.clicked.connect(self.comment_selected)
 
+        self.room_combo = QComboBox()
+        self.rack_combo = QComboBox()
+        self.btn_save_location = QPushButton()
+        self.btn_save_location.clicked.connect(self.save_location)
+        self.room_combo.currentIndexChanged.connect(self._room_changed)
+        self.location_row = QHBoxLayout()
+        self.location_row.addWidget(self.room_combo)
+        self.location_row.addWidget(self.rack_combo)
+        self.location_row.addWidget(self.btn_save_location)
+        self.location_row.addStretch(1)
+
         buttons = QHBoxLayout()
         buttons.addWidget(self.btn_rename)
         buttons.addWidget(self.btn_comment)
@@ -132,6 +144,7 @@ class MainWindow(QMainWindow):
         self.detail_box = QGroupBox()
         detail_layout = QVBoxLayout(self.detail_box)
         detail_layout.addWidget(self.detail, 1)
+        detail_layout.addLayout(self.location_row)
         detail_layout.addLayout(buttons)
         right_layout.addWidget(self.detail_box, 1)
 
@@ -152,9 +165,8 @@ class MainWindow(QMainWindow):
         self.action_refresh.setText(tr_("refresh"))
         self.action_scan.setText(tr_("scan"))
         self.action_diff.setText(tr_("diff"))
-        self.action_rack.setText(tr_("add_rack"))
-        self.action_panel.setText(tr_("add_panel"))
-        self.action_move.setText(tr_("move_node"))
+        self.action_locations.setText(tr_("locations"))
+        self.btn_save_location.setText(tr_("save_location"))
         self.search.setPlaceholderText(tr_("search"))
         self.tree.setHeaderLabels([tr_("node"), tr_("info")])
         self.detail_box.setTitle(tr_("detail"))
@@ -188,20 +200,19 @@ class MainWindow(QMainWindow):
         self._comments = comments
         self._system_names = {summary.system_id: summary.name for summary in systems}
         self._nodes_by_system = {}
-        self._bindings_by_system = {}
-        self._container_labels = {}
+        self._locations_by_system = {}
+        self._catalog_by_system = {}
         for summary in systems:
             nodes = system_nodes(self.conn, summary.system_id)
             self._nodes_by_system[summary.system_id] = {
                 node["node_id"]: node for node in nodes
             }
-            self._bindings_by_system[summary.system_id] = container_bindings(
+            self._locations_by_system[summary.system_id] = node_locations(
                 self.conn, summary.system_id
             )
-            for container in containers(self.conn, summary.system_id):
-                label = container_path(self.conn, container["node_id"])
-                if label:
-                    self._container_labels[container["node_id"]] = label
+            self._catalog_by_system[summary.system_id] = location_catalog(
+                self.conn, summary.system_id
+            )
         self._chassis = {
             summary.system_id: chassis_by_address(self.conn, summary.system_id)
             for summary in systems
@@ -237,6 +248,7 @@ class MainWindow(QMainWindow):
         )
 
         self._restore_selection(previous_system)
+        self._rebuild_location_filter()
         self._reload_table()
         self._update_detail()
 
@@ -248,13 +260,12 @@ class MainWindow(QMainWindow):
         composition: dict,
     ) -> None:
         nodes = system_nodes(self.conn, system_id)
-        bindings = self._bindings_by_system.get(system_id, {})
         by_parent: dict[str | None, list[sqlite3.Row]] = defaultdict(list)
         for node in nodes:
-            parent = node["parent_id"]
-            if node["kind"] in ("chassis", "segment") and node["node_id"] in bindings:
-                parent = bindings[node["node_id"]]
-            by_parent[parent].append(node)
+            if node["kind"] in ("room", "rack", "panel"):
+                # Physical directory, not part of the logical tree.
+                continue
+            by_parent[node["parent_id"]].append(node)
 
         def add(parent: QTreeWidgetItem, parent_id: str | None, depth: int) -> None:
             if depth > 8:
@@ -314,18 +325,23 @@ class MainWindow(QMainWindow):
         if self._system_id is None:
             return []
         rows = display_composition(inventory(self.conn, self._system_id))
-        return self._with_containers(rows, self._system_id)
+        rows = self._with_locations(rows, self._system_id)
+        return self._filter_locations(rows)
 
-    def _with_containers(self, rows: list[dict], system_id: str) -> list[dict]:
+    def _with_locations(self, rows: list[dict], system_id: str) -> list[dict]:
         nodes = self._nodes_by_system.get(system_id, {})
-        bindings = self._bindings_by_system.get(system_id, {})
+        locations = self._locations_by_system.get(system_id, {})
+        catalog = {
+            item["node_id"]: item
+            for item in self._catalog_by_system.get(system_id, ())
+        }
         by_address = {node["address"]: node for node in nodes.values()}
         for row in rows:
             node_id = row.get("node_id")
             if not node_id:
                 node = by_address.get(row.get("address"))
                 node_id = node["node_id"] if node else None
-            container_id = None
+            chassis_id = None
             seen: set[str] = set()
             while node_id and node_id not in seen:
                 seen.add(node_id)
@@ -333,13 +349,26 @@ class MainWindow(QMainWindow):
                 if node is None:
                     break
                 if node["kind"] in ("chassis", "segment"):
-                    if node_id in bindings:
-                        container_id = bindings[node_id]
+                    chassis_id = node_id
                     break
                 node_id = node["parent_id"]
-            row["container"] = (
-                self._container_labels.get(container_id, "") if container_id else ""
-            )
+
+            rack_id = locations.get(chassis_id) if chassis_id else None
+            rack = catalog.get(rack_id) if rack_id else None
+            room_id = rack["room_id"] if rack is not None else None
+            row["_rack_id"] = rack_id
+            row["_room_id"] = room_id
+            row["rack"] = self._names.get(rack_id, "") if rack_id else ""
+            row["room"] = self._names.get(room_id, "") if room_id else ""
+        return rows
+
+    def _filter_locations(self, rows: list[dict]) -> list[dict]:
+        selected = self.location_combo.currentData() or ("all", None, None)
+        kind, room_id, rack_id = selected
+        if kind == "room":
+            return [row for row in rows if row.get("_room_id") == room_id]
+        if kind == "rack":
+            return [row for row in rows if row.get("_rack_id") == rack_id]
         return rows
 
     def _reload_table(self) -> None:
@@ -376,6 +405,7 @@ class MainWindow(QMainWindow):
         self._current = data
         self._system_id = data.get("system_id")
         self._node_prefix = "" if data.get("kind") == "system" else (data.get("address") or "")
+        self._rebuild_location_filter()
         self._reload_table()
         self._update_detail()
 
@@ -390,6 +420,7 @@ class MainWindow(QMainWindow):
         return self.model.row_at(index.row())
 
     def _update_detail(self) -> None:
+        self._refresh_location_editors()
         row = self._selected_row()
         self.btn_comment.setEnabled(row is not None and bool(row.get("device_id")))
         self.btn_rename.setEnabled(self._current is not None)
@@ -419,6 +450,13 @@ class MainWindow(QMainWindow):
         else:
             lines.append(f"{tr(self.language, 'firmware')}: {row.get('firmware') or '—'}")
         lines.append(f"{tr(self.language, 'status')}: {row.get('device_status') or '—'}")
+        room = row.get("room") or ""
+        rack = row.get("rack") or ""
+        if room or rack:
+            lines.append(
+                f"{tr(self.language, 'location')}: "
+                + " / ".join(part for part in (room, rack) if part)
+            )
         if row.get("device_id"):
             comment = self._comments.get(row["device_id"])
             if comment:
@@ -480,108 +518,164 @@ class MainWindow(QMainWindow):
 
         return load_clock(self.conn, self.settings.station_id)
 
-    def _location(self, node: dict) -> str:
-        return f"{tr(self.language, 'address')}: {node.get('address') or ''}"
-
-    def add_rack(self) -> None:
+    def manage_locations(self) -> None:
         if not self._system_id:
             QMessageBox.information(
-                self, tr(self.language, "add_rack"), tr(self.language, "need_system")
+                self, tr(self.language, "locations"), tr(self.language, "need_system")
             )
             return
-        name, ok = QInputDialog.getText(
-            self, tr(self.language, "add_rack"), tr(self.language, "container_name")
+        from irt.ui.dialogs import LocationsDialog
+
+        dialog = LocationsDialog(
+            self.language, self.conn, self.settings, self._system_id, self
         )
-        if not ok or not name.strip():
-            return
-        clock = self._clock()
-        create_container(
-            self.conn,
-            system_id=self._system_id,
-            kind="rack",
-            name=name.strip(),
-            parent_id=None,
-            station_id=self.settings.station_id,
-            hlc=clock.now(),
-            created_at=int(time.time() * 1000),
-            author=self.settings.station_name,
-        )
+        dialog.exec()
         self.refresh()
 
-    def add_panel(self) -> None:
-        if not self._system_id:
-            QMessageBox.information(
-                self, tr(self.language, "add_panel"), tr(self.language, "need_system")
+    def _rebuild_location_filter(self) -> None:
+        catalog = self._catalog_by_system.get(self._system_id or "", ())
+        names = self._names
+        rooms = sorted(
+            (item for item in catalog if item["kind"] == "room"),
+            key=lambda item: names.get(item["node_id"], "").lower(),
+        )
+        racks = [item for item in catalog if item["kind"] == "rack"]
+        previous = self.location_combo.currentData() or ("all", None, None)
+
+        self.location_combo.blockSignals(True)
+        self.location_combo.clear()
+        self.location_combo.addItem(
+            tr(self.language, "all_locations"), ("all", None, None)
+        )
+        for room in rooms:
+            room_id = room["node_id"]
+            room_name = names.get(room_id) or tr(self.language, "room")
+            self.location_combo.addItem(room_name, ("room", room_id, None))
+            for rack in racks:
+                if rack["parent_id"] != room_id:
+                    continue
+                rack_name = names.get(rack["node_id"]) or tr(self.language, "rack")
+                self.location_combo.addItem(
+                    f"    {rack_name}", ("rack", room_id, rack["node_id"])
+                )
+        for rack in racks:
+            if any(room["node_id"] == rack["parent_id"] for room in rooms):
+                continue
+            rack_name = names.get(rack["node_id"]) or tr(self.language, "rack")
+            self.location_combo.addItem(
+                f"    {rack_name}", ("rack", None, rack["node_id"])
             )
-            return
-        racks = [
+
+        for index in range(self.location_combo.count()):
+            if self.location_combo.itemData(index) == previous:
+                self.location_combo.setCurrentIndex(index)
+                break
+        self.location_combo.blockSignals(False)
+
+    def _location_changed(self) -> None:
+        self._reload_table()
+
+    def _location_target(self) -> str | None:
+        current = self._current or {}
+        if current.get("node_kind") in ("chassis", "segment"):
+            return current.get("node_id")
+        row = self._selected_row()
+        if row is not None and row.get("kind") == "chassis":
+            node = self._node_for_address(row.get("address"))
+            return node["node_id"] if node else None
+        return None
+
+    def _node_for_address(self, address: str | None):
+        nodes = self._nodes_by_system.get(self._system_id or "", {})
+        for node in nodes.values():
+            if node["address"] == (address or ""):
+                return node
+        return None
+
+    def _rooms_for(self, system_id: str) -> list[sqlite3.Row]:
+        return [
             item
-            for item in containers(self.conn, self._system_id)
+            for item in self._catalog_by_system.get(system_id, ())
+            if item["kind"] == "room"
+        ]
+
+    def _racks_for(self, system_id: str, room_id: str | None) -> list[sqlite3.Row]:
+        return [
+            item
+            for item in self._catalog_by_system.get(system_id, ())
             if item["kind"] == "rack"
+            and (room_id is None or item["room_id"] == room_id)
         ]
-        if not racks:
-            QMessageBox.information(
-                self, tr(self.language, "add_panel"), tr(self.language, "need_rack")
-            )
-            return
-        current = self._current or {}
-        rack_id = None
-        if current.get("node_kind") == "rack":
-            rack_id = current["node_id"]
-        elif current.get("node_kind") == "panel":
-            parent_id = self._nodes_by_system[self._system_id].get(
-                current["node_id"], {}
-            )
-            rack_id = parent_id["parent_id"] if parent_id else None
-        rack_id = rack_id or racks[0]["node_id"]
 
-        name, ok = QInputDialog.getText(
-            self, tr(self.language, "add_panel"), tr(self.language, "container_name")
+    def _refresh_location_editors(self) -> None:
+        system_id = self._system_id or ""
+        target = self._location_target()
+        enabled = target is not None
+        self.room_combo.setEnabled(enabled)
+        self.rack_combo.setEnabled(enabled)
+        self.btn_save_location.setEnabled(enabled)
+        if not enabled:
+            self.room_combo.blockSignals(True)
+            self.room_combo.clear()
+            self.room_combo.blockSignals(False)
+            self.rack_combo.blockSignals(True)
+            self.rack_combo.clear()
+            self.rack_combo.blockSignals(False)
+            return
+
+        locations = self._locations_by_system.get(system_id, {})
+        rack_id = locations.get(target)
+        rack = self._node_for_id(rack_id)
+        room_id = rack["parent_id"] if rack is not None else None
+
+        self.room_combo.blockSignals(True)
+        self.room_combo.clear()
+        self.room_combo.addItem(tr(self.language, "no_location"), None)
+        for room in self._rooms_for(system_id):
+            self.room_combo.addItem(
+                self._names.get(room["node_id"]) or tr(self.language, "room"),
+                room["node_id"],
+            )
+        index = self.room_combo.findData(room_id)
+        self.room_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.room_combo.blockSignals(False)
+
+        self._populate_racks(system_id, self.room_combo.currentData(), rack_id)
+
+    def _node_for_id(self, node_id: str | None):
+        if not node_id:
+            return None
+        return self._nodes_by_system.get(self._system_id or "", {}).get(node_id)
+
+    def _populate_racks(
+        self, system_id: str, room_id: str | None, selected: str | None
+    ) -> None:
+        self.rack_combo.blockSignals(True)
+        self.rack_combo.clear()
+        self.rack_combo.addItem(tr(self.language, "no_location"), None)
+        for rack in self._racks_for(system_id, room_id):
+            self.rack_combo.addItem(
+                self._names.get(rack["node_id"]) or tr(self.language, "rack"),
+                rack["node_id"],
+            )
+        index = self.rack_combo.findData(selected)
+        self.rack_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.rack_combo.blockSignals(False)
+
+    def _room_changed(self) -> None:
+        self._populate_racks(
+            self._system_id or "", self.room_combo.currentData(), None
         )
-        if not ok or not name.strip():
+
+    def save_location(self) -> None:
+        target = self._location_target()
+        if target is None:
             return
         clock = self._clock()
-        create_container(
+        set_node_location(
             self.conn,
-            system_id=self._system_id,
-            kind="panel",
-            name=name.strip(),
-            parent_id=rack_id,
-            station_id=self.settings.station_id,
-            hlc=clock.now(),
-            created_at=int(time.time() * 1000),
-            author=self.settings.station_name,
-        )
-        self.refresh()
-
-    def move_selected(self) -> None:
-        current = self._current or {}
-        if current.get("node_kind") not in ("chassis", "segment"):
-            QMessageBox.information(
-                self, tr(self.language, "move_node"), tr(self.language, "need_chassis")
-            )
-            return
-        system_id = current.get("system_id")
-        options: list[tuple[str | None, str]] = [
-            (None, tr(self.language, "no_container"))
-        ]
-        for item in containers(self.conn, system_id):
-            options.append(
-                (item["node_id"], self._container_labels.get(item["node_id"], ""))
-            )
-        current_container = self._bindings_by_system.get(system_id, {}).get(
-            current["node_id"]
-        )
-        dialog = MoveDialog(
-            self.language, options, current=current_container, parent=self
-        )
-        if dialog.exec() != MoveDialog.DialogCode.Accepted:
-            return
-        clock = self._clock()
-        bind_node(
-            self.conn,
-            node_id=current["node_id"],
-            container_id=dialog.value(),
+            node_id=target,
+            rack_id=self.rack_combo.currentData(),
             station_id=self.settings.station_id,
             hlc=clock.now(),
             created_at=int(time.time() * 1000),
@@ -675,6 +769,25 @@ class MainWindow(QMainWindow):
         if not parts:
             return address or tr(self.language, "unknown")
         text = " · ".join(parts)
+        node = self._node_for_address(address) if system_id == self._system_id else None
+        rack_id = (
+            self._locations_by_system.get(system_id, {}).get(node["node_id"])
+            if node is not None
+            else None
+        )
+        if rack_id:
+            rack = self._node_for_id(rack_id)
+            room_id = rack["parent_id"] if rack is not None else None
+            label = " / ".join(
+                part
+                for part in (
+                    self._names.get(room_id, "") if room_id else "",
+                    self._names.get(rack_id, ""),
+                )
+                if part
+            )
+            if label:
+                text = f"{text} · {label}"
         return f"{address}: {text}" if address else text
 
 

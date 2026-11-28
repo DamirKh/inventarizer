@@ -487,7 +487,7 @@ def create_container(
     author: str | None = None,
 ) -> str:
     """Create a rack or panel and give it a human name."""
-    if kind not in ("rack", "panel"):
+    if kind not in ("room", "rack", "panel"):
         raise ValueError(f"unsupported container kind: {kind}")
     node_id = new_id()
     ensure_node(
@@ -499,6 +499,22 @@ def create_container(
         system_id=system_id,
         parent_id=parent_id,
     )
+    if kind == "rack" and parent_id:
+        # Room membership is an attribute, not a tree parent.
+        append_declared(
+            conn,
+            DeclaredRecord(
+                dec_id=new_id(),
+                entity_type="node",
+                entity_id=node_id,
+                field="room",
+                value=parent_id,
+                hlc=hlc,
+                station_id=station_id,
+                created_at=created_at,
+                author=author,
+            ),
+        )
     append_declared(
         conn,
         DeclaredRecord(
@@ -514,6 +530,59 @@ def create_container(
         ),
     )
     return node_id
+
+
+def set_rack_room(
+    conn: sqlite3.Connection,
+    *,
+    rack_id: str,
+    room_id: str | None,
+    station_id: str,
+    hlc: str,
+    created_at: int,
+    author: str | None = None,
+) -> None:
+    append_declared(
+        conn,
+        DeclaredRecord(
+            dec_id=new_id(),
+            entity_type="node",
+            entity_id=rack_id,
+            field="room",
+            value=room_id,
+            hlc=hlc,
+            station_id=station_id,
+            created_at=created_at,
+            author=author,
+        ),
+    )
+
+
+def set_node_location(
+    conn: sqlite3.Connection,
+    *,
+    node_id: str,
+    rack_id: str | None,
+    station_id: str,
+    hlc: str,
+    created_at: int,
+    author: str | None = None,
+) -> None:
+    """Store the physical location of a chassis node (NULL clears it)."""
+    append_declared(
+        conn,
+        DeclaredRecord(
+            dec_id=new_id(),
+            entity_type="node",
+            entity_id=node_id,
+            field="location",
+            value=rack_id,
+            hlc=hlc,
+            station_id=station_id,
+            created_at=created_at,
+            author=author,
+        ),
+    )
 
 
 def bind_node(
