@@ -49,8 +49,8 @@ FROM (
 
 _PLACEMENT_CURRENT_SQL = """
 INSERT INTO proj_placement_current
-    (device_id, location_id, life_status, valid_from, hlc, source)
-SELECT device_id, location_id, life_status, valid_from, hlc, source
+    (device_id, location_id, slot_key, life_status, valid_from, hlc, source)
+SELECT device_id, location_id, slot_key, life_status, valid_from, hlc, source
 FROM (
     SELECT p.*,
            ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY hlc DESC) AS rn

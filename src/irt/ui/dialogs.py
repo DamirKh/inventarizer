@@ -75,14 +75,16 @@ class DiffDialog(QDialog):
         language: str,
         entries: list[DiffEntry],
         *,
+        events: list[dict] | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.language = language
         self.setWindowTitle(tr(language, "diff_title"))
         self.resize(760, 420)
+        events = events or []
 
-        table = QTableWidget(len(entries), 4, self)
+        table = QTableWidget(len(entries) + len(events), 4, self)
         table.setHorizontalHeaderLabels(
             [
                 tr(language, "change"),
@@ -94,7 +96,20 @@ class DiffDialog(QDialog):
         table.verticalHeader().setVisible(False)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
 
-        for row, entry in enumerate(entries):
+        row = 0
+        for event in events:
+            for pair in event.get("pairs", []):
+                a = pair.get("a", {})
+                b = pair.get("b", {})
+                table.setItem(row, 0, QTableWidgetItem(tr(language, "event_switch")))
+                table.setItem(
+                    row, 1, QTableWidgetItem(f'{a.get("serial")} <-> {b.get("serial")}')
+                )
+                table.setItem(row, 2, QTableWidgetItem(str(a.get("from") or "root")))
+                table.setItem(row, 3, QTableWidgetItem(str(a.get("to") or "root")))
+                row += 1
+
+        for entry in entries:
             table.setItem(row, 0, QTableWidgetItem(tr(language, entry.change)))
             table.setItem(row, 1, QTableWidgetItem(entry.address or tr(language, "system")))
             table.setItem(
@@ -103,6 +118,7 @@ class DiffDialog(QDialog):
             table.setItem(
                 row, 3, QTableWidgetItem(_describe(entry.after, entry.area))
             )
+            row += 1
 
         table.resizeColumnsToContents()
 
@@ -111,7 +127,7 @@ class DiffDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.Close).setText(tr(language, "close"))
 
         layout = QVBoxLayout(self)
-        if not entries:
+        if not entries and not events:
             table.setRowCount(1)
             table.setSpan(0, 0, 1, 4)
             table.setItem(0, 0, QTableWidgetItem(tr(language, "no_diff")))

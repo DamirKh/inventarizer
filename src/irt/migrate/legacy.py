@@ -354,6 +354,7 @@ def migrate_snapshot(
         source="legacy",
         event_time=snapshot.taken_at,
         refresh_projections=refresh_projections,
+        detect_events=False,
     )
     report.scan_id = summary.scan_id
     report.observations = summary.observations

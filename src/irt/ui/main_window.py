@@ -10,7 +10,6 @@ from PyQt6.QtCore import Qt, QThread
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -21,6 +20,8 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSplitter,
     QTableView,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QTextEdit,
     QToolBar,
@@ -32,7 +33,8 @@ from PyQt6.QtWidgets import (
 
 from irt.config import Settings
 from irt.db.clock import load_clock
-from irt.db.diff import diff_last_scans
+from irt.db.diff import diff_last_scans, latest_scan_id
+from irt.db.history import device_timeline
 from irt.db.projections import rebuild
 from irt.db.queries import (
     chassis_by_address,
@@ -47,6 +49,7 @@ from irt.db.queries import (
     system_nodes,
 )
 from irt.db.repo import set_node_location
+from irt.db.topology import redundancy_events
 from irt.ui.busy import busy
 from irt.ui.dialogs import DiffDialog, ScanDialog
 from irt.ui.i18n import LANGUAGES, tr
@@ -148,12 +151,22 @@ class MainWindow(QMainWindow):
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.addWidget(self.table, 3)
-        self.detail_box = QGroupBox()
-        detail_layout = QVBoxLayout(self.detail_box)
-        detail_layout.addWidget(self.detail, 1)
-        detail_layout.addLayout(self.location_row)
-        detail_layout.addLayout(buttons)
-        right_layout.addWidget(self.detail_box, 1)
+        card = QWidget()
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.addWidget(self.detail, 1)
+        card_layout.addLayout(self.location_row)
+        card_layout.addLayout(buttons)
+
+        self.history_table = QTableWidget(0, 3)
+        self.history_table.verticalHeader().setVisible(False)
+        self.history_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.history_table.horizontalHeader().setStretchLastSection(True)
+
+        self.detail_tabs = QTabWidget()
+        self.detail_tabs.addTab(card, "")
+        self.detail_tabs.addTab(self.history_table, "")
+        right_layout.addWidget(self.detail_tabs, 1)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.tree_tabs)
@@ -207,7 +220,11 @@ class MainWindow(QMainWindow):
             tree.setHeaderLabels([tr_("node"), tr_("info")])
         self.tree_tabs.setTabText(0, tr_("structure"))
         self.tree_tabs.setTabText(1, tr_("composition"))
-        self.detail_box.setTitle(tr_("detail"))
+        self.detail_tabs.setTabText(0, tr_("card"))
+        self.detail_tabs.setTabText(1, tr_("history"))
+        self.history_table.setHorizontalHeaderLabels(
+            [tr_("time"), tr_("event"), tr_("value")]
+        )
         self.btn_rename.setText(tr_("edit_name"))
         self.btn_comment.setText(tr_("edit_comment"))
         self.model.language = self.language
@@ -517,6 +534,7 @@ class MainWindow(QMainWindow):
         row = self._selected_row()
         self.btn_comment.setEnabled(row is not None and bool(row.get("device_id")))
         self.btn_rename.setEnabled(self._current is not None)
+        self._show_history(self._history_device_id())
         if row is None:
             current = self._current or {}
             if current.get("node_kind") in ("chassis", "segment"):
@@ -594,6 +612,40 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         self._set_declared("device", row["device_id"], "comment", text)
+
+    def _history_device_id(self) -> str | None:
+        row = self._selected_row()
+        if row is not None and row.get("device_id"):
+            return row["device_id"]
+        current = self._current or {}
+        if current.get("node_kind") in ("chassis", "segment"):
+            chassis = self._chassis.get(current.get("system_id"), {}).get(
+                current.get("address")
+            )
+            if chassis is not None:
+                return chassis["device_id"]
+        return None
+
+    def _show_history(self, device_id: str | None) -> None:
+        table = self.history_table
+        table.setRowCount(0)
+        if not device_id:
+            return
+        entries = device_timeline(self.conn, device_id)
+        if not entries:
+            table.setRowCount(1)
+            table.setSpan(0, 0, 1, 3)
+            table.setItem(0, 0, QTableWidgetItem(tr(self.language, "no_history")))
+            return
+        table.setRowCount(len(entries))
+        for row, entry in enumerate(entries):
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(entry.when / 1000))
+            table.setItem(row, 0, QTableWidgetItem(when))
+            table.setItem(
+                row, 1, QTableWidgetItem(tr(self.language, f"event_{entry.kind}"))
+            )
+            table.setItem(row, 2, QTableWidgetItem(entry.value))
+        table.resizeColumnsToContents()
 
     def _set_declared(self, entity_type: str, entity_id: str, field: str, value: str) -> None:
         clock = load_clock(self.conn, self.settings.station_id)
@@ -786,7 +838,11 @@ class MainWindow(QMainWindow):
             )
             return
         _, _, entries = diff_last_scans(self.conn, self._system_id)
-        DiffDialog(self.language, entries, parent=self).exec()
+        scan_id = latest_scan_id(self.conn, self._system_id)
+        events = (
+            redundancy_events(self.conn, self._system_id, scan_id) if scan_id else []
+        )
+        DiffDialog(self.language, entries, events=events, parent=self).exec()
 
     def start_scan(self) -> None:
         if self._thread is not None:

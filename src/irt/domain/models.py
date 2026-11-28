@@ -42,6 +42,7 @@ class ObservationDraft:
     attrs: Mapping[str, Any] = field(default_factory=dict)
     device_key: str | None = None
     node_id: str | None = None
+    slot_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +53,7 @@ class ObservationRecord(ObservationDraft):
     system_id: str = ""
     observed_at: int = 0
     hlc: str = ""
+    slot_key: str | None = None
     attrs_json: str = ""
     attrs_hash: str = ""
 
@@ -81,6 +83,7 @@ class PlacementRecord:
     source: Source
     author: str | None = None
     scan_id: str | None = None
+    slot_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

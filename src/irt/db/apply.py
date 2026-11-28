@@ -70,6 +70,7 @@ def apply_scan(
     source: str = "scan",
     event_time: int | None = None,
     refresh_projections: bool = True,
+    detect_events: bool = True,
 ) -> ApplySummary:
     summary = ApplySummary(scan_id=new_id())
     entry_point = result.stats.get("entry_point")
@@ -109,6 +110,11 @@ def apply_scan(
                 kind=raw_node.kind,
             )
 
+        chassis_serials = {
+            chassis.address: (chassis.serial or "").upper()
+            for chassis in result.chassis
+            if not chassis.is_synthetic and chassis.serial
+        }
         identities: dict[str, DeviceIdentity] = {}
         devices: dict[str, str] = {}
         conflicts: list[tuple[str, dict[str, object]]] = []
@@ -176,6 +182,7 @@ def apply_scan(
                     attrs=attrs,
                     device_key=identity.key if identity else None,
                     node_id=node_id,
+                    slot_key=_slot_key(raw.address, chassis_serials),
                 )
             )
 
@@ -296,6 +303,7 @@ def apply_scan(
                 device_id,
                 node_id,
                 draft,
+                slot_key=draft.slot_key,
                 clock=clock,
                 scan_id=summary.scan_id,
                 source=source,
@@ -305,6 +313,10 @@ def apply_scan(
 
         if refresh_projections:
             rebuild(conn)
+        if detect_events:
+            from irt.db.topology import detect_redundancy_switches
+
+            detect_redundancy_switches(conn, system_id)
 
     return summary
 
@@ -412,6 +424,7 @@ def _append_chassis_placement(
             hlc=clock.now(event_time),
             valid_from=clock_physical(clock),
             location_id=node_id,
+            slot_key=None,
             life_status="in_service",
             source=source,
             scan_id=scan_id,
@@ -466,6 +479,20 @@ def _ensure_node_path(
     )
     node_ids[address] = node_id
     return node_id
+
+
+def _slot_key(address: str, chassis_serials: dict[str, str]) -> str | None:
+    if not address:
+        return None
+    parts = address.split("/")
+    if len(parts) < 2 or parts[-2] != "bp" or not parts[-1].isdigit():
+        return None
+    chassis = "/".join(parts[:-2])
+    tail = parts[-1]
+    serial = chassis_serials.get(chassis)
+    if serial:
+        return f"s:{serial}:{int(tail)}"
+    return f"a:{address}"
 
 
 def _parent_address(address: str) -> str | None:
@@ -587,6 +614,7 @@ def _append_placement(
     node_id: str,
     draft: ObservationDraft,
     *,
+    slot_key: str | None,
     clock: HLC,
     scan_id: str,
     source: str,
@@ -595,7 +623,7 @@ def _append_placement(
 ) -> int:
     current = conn.execute(
         """
-        SELECT location_id FROM placement
+        SELECT location_id, slot_key FROM placement
         WHERE device_id = ?
           AND (? IS NULL OR hlc <= ?)
         ORDER BY hlc DESC
@@ -603,7 +631,11 @@ def _append_placement(
         """,
         (device_id, cutoff, cutoff),
     ).fetchone()
-    if current is not None and current["location_id"] == node_id:
+    if (
+        current is not None
+        and current["location_id"] == node_id
+        and current["slot_key"] == slot_key
+    ):
         return 0
 
     append_placement(
@@ -613,6 +645,7 @@ def _append_placement(
             hlc=clock.now(event_time),
             valid_from=clock_physical(clock),
             location_id=node_id,
+            slot_key=slot_key,
             life_status="in_service",
             source=source,
             scan_id=scan_id,

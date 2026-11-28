@@ -95,6 +95,11 @@ def chassis_snapshots(
     return result
 
 
+def latest_scan_id(conn: sqlite3.Connection, system_id: str) -> str | None:
+    scans = scan_order(conn, system_id)
+    return scans[-1]["scan_id"] if scans else None
+
+
 def diff_last_scans(
     conn: sqlite3.Connection, system_id: str
 ) -> tuple[dict[str, sqlite3.Row] | None, dict[str, sqlite3.Row] | None, list[DiffEntry]]:

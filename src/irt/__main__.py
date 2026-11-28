@@ -189,6 +189,9 @@ def cmd_migrate(args: argparse.Namespace) -> int:
             print(f"  ! {warning}")
 
     rebuild(conn)
+    from irt.db.topology import detect_redundancy_switches
+
+    detect_redundancy_switches(conn)
     print(f"snapshots: imported={imported} skipped={skipped}")
 
     if args.comments:

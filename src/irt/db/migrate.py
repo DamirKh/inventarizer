@@ -29,6 +29,7 @@ APPEND_ONLY_TABLES = (
     "declared",
     "chassis_observation",
     "node_binding",
+    "topology_event",
     "l5x_import",
     "expectation",
 )
@@ -632,6 +633,147 @@ def _migration_v12(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE proj_device_current ADD COLUMN size INTEGER")
 
 
+def _migration_v13(conn: sqlite3.Connection) -> None:
+    """Physical slot identity and redundancy events."""
+    if not _has_column(conn, "observation", "slot_key"):
+        conn.execute("ALTER TABLE observation ADD COLUMN slot_key TEXT")
+    if not _has_column(conn, "placement", "slot_key"):
+        conn.execute("ALTER TABLE placement ADD COLUMN slot_key TEXT")
+    if not _has_column(conn, "proj_placement_current", "slot_key"):
+        conn.execute("ALTER TABLE proj_placement_current ADD COLUMN slot_key TEXT")
+
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS ix_obs_slot_time
+            ON observation(slot_key, hlc DESC) WHERE slot_key IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS ix_placement_slot
+            ON placement(slot_key, hlc DESC) WHERE slot_key IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS topology_event (
+            event_id    TEXT PRIMARY KEY,
+            system_id   TEXT NOT NULL REFERENCES system(system_id),
+            kind        TEXT NOT NULL CHECK (kind IN ('redundancy_switch')),
+            hlc         TEXT NOT NULL,
+            observed_at INTEGER NOT NULL,
+            scan_id     TEXT REFERENCES scan(scan_id),
+            station_id  TEXT NOT NULL REFERENCES station(station_id),
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            UNIQUE (scan_id, kind)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS ix_topology_event_system
+            ON topology_event(system_id, hlc DESC);
+        DROP VIEW IF EXISTS v_placement_current;
+        DROP VIEW IF EXISTS v_placement_interval;
+        CREATE VIEW v_placement_interval AS
+        SELECT device_id, hlc, valid_from,
+               LEAD(valid_from) OVER (PARTITION BY device_id ORDER BY hlc) AS valid_to,
+               location_id, slot_key, life_status, source, author, scan_id
+        FROM placement;
+        CREATE VIEW v_placement_current AS
+        SELECT * FROM v_placement_interval WHERE valid_to IS NULL;
+        """
+    )
+
+    _backfill_slot_keys(conn)
+
+    from irt.db.topology import detect_redundancy_switches
+
+    detect_redundancy_switches(conn)
+
+
+def _backfill_slot_keys(conn: sqlite3.Connection, *, only_missing: bool = True) -> None:
+    """Derive s:<chassis serial>:<slot> for existing observations/placements."""
+    conn.execute("DROP TRIGGER IF EXISTS trg_observation_no_update")
+    conn.execute("DROP TRIGGER IF EXISTS trg_placement_no_update")
+
+    def chassis_serial(
+        system_id: str, address: str, hlc: str, scan_id: str | None = None
+    ) -> str | None:
+        if scan_id:
+            row = conn.execute(
+                """
+                SELECT serial FROM chassis_observation
+                WHERE scan_id = ? AND system_id = ? AND address = ?
+                  AND serial IS NOT NULL
+                ORDER BY hlc DESC LIMIT 1
+                """,
+                (scan_id, system_id, address),
+            ).fetchone()
+            if row is not None:
+                return row["serial"]
+        row = conn.execute(
+            """
+            SELECT serial FROM chassis_observation
+            WHERE system_id = ? AND address = ? AND hlc <= ?
+              AND serial IS NOT NULL
+            ORDER BY hlc DESC LIMIT 1
+            """,
+            (system_id, address, hlc),
+        ).fetchone()
+        return row["serial"] if row else None
+
+    def slot_key(
+        system_id: str, address: str, hlc: str, scan_id: str | None = None
+    ) -> str | None:
+        if not address:
+            return None
+        if address.startswith("bp/"):
+            chassis, tail = "", address[3:]
+        elif "/bp/" in address:
+            chassis, _, tail = address.rpartition("/bp/")
+        else:
+            return None
+        if not tail.isdigit():
+            return None
+        serial = chassis_serial(system_id, chassis, hlc, scan_id)
+        if serial:
+            return f"s:{serial.upper()}:{int(tail)}"
+        return f"a:{address}"
+
+    filter_sql = "slot_key IS NULL" if only_missing else "1 = 1"
+    observations = conn.execute(
+        "SELECT obs_id, scan_id, system_id, address, hlc FROM observation "
+        f"WHERE {filter_sql} AND kind = 'present'"
+    ).fetchall()
+    for row in observations:
+        key = slot_key(row["system_id"], row["address"], row["hlc"], row["scan_id"])
+        if key:
+            conn.execute(
+                "UPDATE observation SET slot_key = ? WHERE obs_id = ?",
+                (key, row["obs_id"]),
+            )
+
+    placements = conn.execute(
+        f"""
+        SELECT p.device_id, p.hlc, p.scan_id, p.location_id, n.system_id, n.address
+        FROM placement p JOIN node n ON n.node_id = p.location_id
+        WHERE {filter_sql}
+        """
+    ).fetchall()
+    for row in placements:
+        key = slot_key(row["system_id"], row["address"], row["hlc"], row["scan_id"])
+        if key:
+            conn.execute(
+                "UPDATE placement SET slot_key = ? "
+                "WHERE device_id = ? AND hlc = ?",
+                (key, row["device_id"], row["hlc"]),
+            )
+
+
+def _migration_v14(conn: sqlite3.Connection) -> None:
+    """Backfill slot keys for root-level slots (bp/N without a leading slash)."""
+    _backfill_slot_keys(conn)
+
+
+def _migration_v15(conn: sqlite3.Connection) -> None:
+    """Recompute slot keys that v13 wrote with the old root-slot bug."""
+    _backfill_slot_keys(conn, only_missing=False)
+
+
+def _migration_v16(conn: sqlite3.Connection) -> None:
+    """Resolve chassis serials by scan_id first; HLC bases can differ."""
+    _backfill_slot_keys(conn, only_missing=False)
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
@@ -645,6 +787,10 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     10: _migration_v10,
     11: _migration_v11,
     12: _migration_v12,
+    13: _migration_v13,
+    14: _migration_v14,
+    15: _migration_v15,
+    16: _migration_v16,
 }
 
 

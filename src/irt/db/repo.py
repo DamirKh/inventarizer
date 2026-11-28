@@ -174,8 +174,8 @@ def record_scan(
             """
             INSERT INTO observation
                 (obs_id, scan_id, station_id, system_id, observed_at, hlc,
-                 address, node_id, device_key, kind, attrs_json, attrs_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 address, node_id, device_key, kind, slot_key, attrs_json, attrs_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.obs_id,
@@ -188,6 +188,7 @@ def record_scan(
                 record.node_id,
                 record.device_key,
                 record.kind,
+                record.slot_key,
                 record.attrs_json,
                 record.attrs_hash,
             ),
@@ -250,15 +251,16 @@ def append_placement(conn: sqlite3.Connection, record: PlacementRecord) -> None:
     conn.execute(
         """
         INSERT INTO placement
-            (device_id, hlc, valid_from, location_id, life_status,
+            (device_id, hlc, valid_from, location_id, slot_key, life_status,
              source, author, scan_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             record.device_id,
             record.hlc,
             record.valid_from,
             record.location_id,
+            record.slot_key,
             record.life_status,
             record.source,
             record.author,

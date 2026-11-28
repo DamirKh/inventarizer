@@ -121,6 +121,7 @@ CREATE TABLE observation (
     node_id     TEXT REFERENCES node(node_id),
     device_key  TEXT,
     kind        TEXT NOT NULL CHECK (kind IN ('present', 'no_response', 'empty')),
+    slot_key    TEXT,
     attrs_json  TEXT NOT NULL DEFAULT '{}',
     attrs_hash  TEXT NOT NULL,
     UNIQUE (scan_id, address)
@@ -129,6 +130,7 @@ CREATE TABLE observation (
 CREATE INDEX ix_obs_scan ON observation(scan_id);
 CREATE INDEX ix_obs_address_time ON observation(system_id, address, hlc DESC);
 CREATE INDEX ix_obs_device_time ON observation(device_key, hlc DESC) WHERE device_key IS NOT NULL;
+CREATE INDEX ix_obs_slot_time ON observation(slot_key, hlc DESC) WHERE slot_key IS NOT NULL;
 
 CREATE TABLE device_state (
     device_id  TEXT NOT NULL REFERENCES device(device_id),
@@ -150,6 +152,7 @@ CREATE TABLE placement (
     hlc         TEXT NOT NULL,
     valid_from  INTEGER NOT NULL,
     location_id TEXT REFERENCES node(node_id),
+    slot_key    TEXT,
     life_status TEXT NOT NULL CHECK (life_status IN (
                     'in_service', 'spare', 'repair', 'decommissioned')),
     source      TEXT NOT NULL CHECK (source IN ('scan', 'manual', 'legacy')),
@@ -160,6 +163,8 @@ CREATE TABLE placement (
 
 CREATE INDEX ix_placement_node ON placement(location_id, hlc DESC)
     WHERE location_id IS NOT NULL;
+CREATE INDEX ix_placement_slot ON placement(slot_key, hlc DESC)
+    WHERE slot_key IS NOT NULL;
 
 -- Human decisions: names, comments, confirmations, "this is the same device".
 -- The effective value is the row with the greatest (hlc, station_id).
@@ -239,6 +244,21 @@ CREATE TABLE expectation (
     UNIQUE (import_id, address)
 ) STRICT;
 
+-- Redundancy switches and other topology events (append-only, synchronised).
+CREATE TABLE topology_event (
+    event_id    TEXT PRIMARY KEY,
+    system_id   TEXT NOT NULL REFERENCES system(system_id),
+    kind        TEXT NOT NULL CHECK (kind IN ('redundancy_switch')),
+    hlc         TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    scan_id     TEXT REFERENCES scan(scan_id),
+    station_id  TEXT NOT NULL REFERENCES station(station_id),
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (scan_id, kind)
+) STRICT;
+
+CREATE INDEX ix_topology_event_system ON topology_event(system_id, hlc DESC);
+
 -- ---------------------------------------------------------------------------
 -- Local state: mutable, never synchronised
 -- ---------------------------------------------------------------------------
@@ -306,6 +326,7 @@ CREATE TABLE proj_device_current (
 CREATE TABLE proj_placement_current (
     device_id   TEXT PRIMARY KEY,
     location_id TEXT,
+    slot_key    TEXT,
     life_status TEXT NOT NULL,
     valid_from  INTEGER NOT NULL,
     hlc         TEXT NOT NULL,
@@ -343,7 +364,7 @@ SELECT device_id,
        hlc,
        valid_from,
        LEAD(valid_from) OVER (PARTITION BY device_id ORDER BY hlc) AS valid_to,
-       location_id, life_status, source, author, scan_id
+       location_id, slot_key, life_status, source, author, scan_id
 FROM placement;
 
 CREATE VIEW v_placement_current AS

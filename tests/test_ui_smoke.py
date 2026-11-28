@@ -150,3 +150,13 @@ def test_composition_view_keeps_the_same_system(window):
     system_id = window._system_id
     window.tree_tabs.setCurrentIndex(0)
     assert window._system_id == system_id
+
+
+def test_history_tab_shows_module_events(window):
+    for row in range(window.proxy.rowCount()):
+        if window.proxy.data(window.proxy.index(row, 3)) == "Модуль":
+            window.table.selectRow(row)
+            break
+    else:  # pragma: no cover - fixture always has a module
+        raise AssertionError("module row not found")
+    assert window.history_table.rowCount() >= 1
