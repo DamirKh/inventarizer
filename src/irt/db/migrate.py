@@ -774,6 +774,62 @@ def _migration_v16(conn: sqlite3.Connection) -> None:
     _backfill_slot_keys(conn, only_missing=False)
 
 
+def _migration_v17(conn: sqlite3.Connection) -> None:
+    """Move chassis names from logical nodes to the physical chassis asset.
+
+    A name must follow the serial, not the address: after a redundancy switch
+    the same address hosts the partner chassis.
+    """
+    rows = conn.execute(
+        """
+        SELECT d.entity_id, d.value_json, d.hlc, d.station_id, d.author,
+               n.kind, n.system_id, n.address
+        FROM proj_declared_latest d
+        JOIN node n ON n.node_id = d.entity_id
+        WHERE d.entity_type = 'node' AND d.field = 'name'
+          AND n.kind IN ('chassis', 'segment')
+        """
+    ).fetchall()
+    for row in rows:
+        observation = conn.execute(
+            """
+            SELECT device_id FROM chassis_observation
+            WHERE system_id = ? AND address = ? AND hlc <= ?
+              AND device_id IS NOT NULL
+            ORDER BY hlc DESC LIMIT 1
+            """,
+            (row["system_id"], row["address"], row["hlc"]),
+        ).fetchone()
+        if observation is None:
+            continue
+        existing = conn.execute(
+            """
+            SELECT 1 FROM declared WHERE entity_type = 'device' AND field = 'name'
+              AND entity_id = ?
+            """,
+            (observation["device_id"],),
+        ).fetchone()
+        if existing is not None:
+            continue
+        conn.execute(
+            """
+            INSERT INTO declared
+                (dec_id, entity_type, entity_id, field, value_json, hlc,
+                 station_id, author, created_at)
+            VALUES (?, 'device', ?, 'name', ?, ?, ?, ?, ?)
+            """,
+            (
+                f"migrated-name-{observation['device_id']}",
+                observation["device_id"],
+                row["value_json"],
+                row["hlc"],
+                row["station_id"],
+                row["author"],
+                0,
+            ),
+        )
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
@@ -791,6 +847,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     14: _migration_v14,
     15: _migration_v15,
     16: _migration_v16,
+    17: _migration_v17,
 }
 
 

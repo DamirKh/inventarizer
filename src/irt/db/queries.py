@@ -72,6 +72,16 @@ def node_names(conn: sqlite3.Connection) -> dict[str, str]:
     return {row["entity_id"]: _json_text(row["value_json"]) for row in rows}
 
 
+def device_names(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute(
+        """
+        SELECT entity_id, value_json FROM proj_declared_latest
+        WHERE entity_type = 'device' AND field = 'name'
+        """
+    ).fetchall()
+    return {row["entity_id"]: _json_text(row["value_json"]) for row in rows}
+
+
 def device_comments(conn: sqlite3.Connection) -> dict[str, str]:
     rows = conn.execute(
         """
@@ -308,6 +318,9 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
                d.serial,
                d.is_synthetic,
                COALESCE(c.model, e.catalog) AS model,
+               (SELECT dn.value_json FROM proj_declared_latest dn
+                 WHERE dn.entity_type = 'device' AND dn.entity_id = ch.device_id
+                   AND dn.field = 'name') AS name_json,
                NULL              AS firmware,
                c.hw_rev,
                c.status          AS device_status,
@@ -325,7 +338,12 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
         """,
         (system_id,),
     ).fetchall()
-    return [dict(row) for row in (*modules, *chassis)]
+    result = [dict(row) for row in modules]
+    for row in chassis:
+        item = dict(row)
+        item["name"] = _json_text(item.get("name_json"))
+        result.append(item)
+    return result
 
 
 def display_composition(rows) -> list[dict]:

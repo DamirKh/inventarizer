@@ -39,6 +39,7 @@ from irt.db.projections import rebuild
 from irt.db.queries import (
     chassis_by_address,
     device_comments,
+    device_names,
     display_composition,
     inventory,
     list_systems,
@@ -256,6 +257,7 @@ class MainWindow(QMainWindow):
         names = node_names(self.conn)
         comments = device_comments(self.conn)
         self._names = names
+        self._device_names = device_names(self.conn)
         self._comments = comments
         self._system_names = {summary.system_id: summary.name for summary in systems}
         self._nodes_by_system = {}
@@ -332,7 +334,12 @@ class MainWindow(QMainWindow):
         for node in sorted(system_nodes(self.conn, system_id), key=lambda n: n["address"]):
             if node["kind"] not in ("chassis", "segment"):
                 continue
-            label = names.get(node["node_id"])
+            chassis = self._chassis.get(system_id, {}).get(node["address"])
+            label = (
+                self._device_names.get(chassis["device_id"])
+                if chassis is not None
+                else None
+            ) or names.get(node["node_id"])
             if not label:
                 label = tr(self.language, "chassis")
                 if node["address"]:
@@ -396,6 +403,12 @@ class MainWindow(QMainWindow):
         add(parent_item, None, 0)
 
     def _node_label(self, node: sqlite3.Row, names: dict) -> str:
+        if node["kind"] in ("chassis", "segment"):
+            chassis = self._chassis.get(node["system_id"], {}).get(node["address"])
+            if chassis is not None:
+                device_name = self._device_names.get(chassis["device_id"])
+                if device_name:
+                    return device_name
         custom = names.get(node["node_id"])
         if custom:
             return custom
@@ -475,9 +488,48 @@ class MainWindow(QMainWindow):
         return rows
 
     def _reload_table(self) -> None:
-        exact = self._current is not None and self._current.get("node_kind") == "slot"
         self.model.system_name = self._system_names.get(self._system_id or "", "")
-        self.model.set_rows(self._composition(), self._node_prefix, exact=exact)
+        rows = self._scope_rows(self._composition(), self._current)
+        self.model.set_rows(rows)
+        self.table.resizeColumnsToContents()
+        header = self.table.horizontalHeader()
+        for index in range(self.model.columnCount()):
+            header.setSectionResizeMode(index, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(
+            COLUMNS.index("model"), QHeaderView.ResizeMode.Stretch
+        )
+
+    def _scope_rows(self, rows: list[dict], current: dict | None) -> list[dict]:
+        current = current or {}
+        if current.get("kind") == "system":
+            return rows
+        node_kind = current.get("node_kind")
+        address = current.get("address") or ""
+        if node_kind == "slot":
+            return [row for row in rows if row["address"] == address]
+        if node_kind in ("chassis", "segment"):
+            # Only the chassis itself and modules in its own slots, not the
+            # remote chassis reachable through its ControlNet adapters.
+            scoped: list[dict] = []
+            if address == "":
+                for row in rows:
+                    if row["address"] == "":
+                        scoped.append(row)
+                    elif row["address"].startswith("bp/"):
+                        tail = row["address"][3:]
+                        if tail.isdigit():
+                            scoped.append(row)
+                return scoped
+            prefix = f"{address}/bp/"
+            for row in rows:
+                if row["address"] == address:
+                    scoped.append(row)
+                elif row["address"].startswith(prefix):
+                    tail = row["address"][len(prefix):]
+                    if tail.isdigit():
+                        scoped.append(row)
+            return scoped
+        return rows
         self.table.resizeColumnsToContents()
         header = self.table.horizontalHeader()
         for index in range(self.model.columnCount()):
@@ -582,7 +634,16 @@ class MainWindow(QMainWindow):
         entity_type = target["entity_type"]
         entity_id = target["entity_id"]
         current = ""
-        if entity_type == "node":
+        node_kind = target.get("node_kind")
+        if entity_type == "node" and node_kind in ("chassis", "segment"):
+            chassis = self._chassis.get(target.get("system_id"), {}).get(
+                target.get("address", "")
+            )
+            if chassis is not None:
+                entity_type = "device"
+                entity_id = chassis["device_id"]
+                current = self._device_names.get(entity_id, "")
+        if entity_type == "node" and not current:
             current = self._names.get(entity_id, "")
         elif entity_type == "system":
             for tree in (self.tree, self.tree_composition):

@@ -160,3 +160,44 @@ def test_history_tab_shows_module_events(window):
     else:  # pragma: no cover - fixture always has a module
         raise AssertionError("module row not found")
     assert window.history_table.rowCount() >= 1
+
+
+def _chassis_row(window) -> int:
+    for row in range(window.proxy.rowCount()):
+        if window.proxy.data(window.proxy.index(row, 3)) == "Шасси":
+            return row
+    raise AssertionError("chassis row not found")
+
+
+def test_root_chassis_address_falls_back_to_root(window):
+    row = _chassis_row(window)
+    assert window.proxy.data(window.proxy.index(row, 0)) == "root"
+
+
+def test_chassis_name_is_stored_on_the_serial(window):
+    from irt.db.clock import load_clock
+    from irt.db.repo import append_declared
+    from irt.domain.ids import new_id
+    from irt.domain.models import DeclaredRecord
+
+    device = window.conn.execute(
+        "SELECT device_id FROM device WHERE kind = 'chassis'"
+    ).fetchone()
+    clock = load_clock(window.conn, "sta-a")
+    append_declared(
+        window.conn,
+        DeclaredRecord(
+            dec_id=new_id(),
+            entity_type="device",
+            entity_id=device["device_id"],
+            field="name",
+            value="A",
+            hlc=clock.now(),
+            station_id="sta-a",
+            created_at=1,
+        ),
+    )
+    window.refresh()
+
+    row = _chassis_row(window)
+    assert window.proxy.data(window.proxy.index(row, 0)) == "A"
