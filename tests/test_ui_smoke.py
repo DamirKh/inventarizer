@@ -132,3 +132,21 @@ def test_locations_dialog_shows_a_freshly_created_room(window):
     dialog.close()
 
     assert "Room X" in labels
+
+
+def test_two_tree_views(window):
+    assert window.tree_tabs.count() == 2
+    system = window.tree_composition.topLevelItem(0)
+    assert system is not None
+    assert system.childCount() == 1
+    chassis = system.child(0)
+    assert chassis.childCount() == 0
+
+
+def test_composition_view_keeps_the_same_system(window):
+    window.tree_tabs.setCurrentIndex(1)
+    system = window.tree_composition.topLevelItem(0)
+    window.tree_composition.setCurrentItem(system)
+    system_id = window._system_id
+    window.tree_tabs.setCurrentIndex(0)
+    assert window._system_id == system_id

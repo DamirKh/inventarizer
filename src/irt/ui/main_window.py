@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSplitter,
     QTableView,
+    QTabWidget,
     QTextEdit,
     QToolBar,
     QTreeWidget,
@@ -99,10 +100,15 @@ class MainWindow(QMainWindow):
         self.lang_combo.currentIndexChanged.connect(self._language_changed)
         self.toolbar.addWidget(self.lang_combo)
 
-        self.tree = QTreeWidget()
-        self.tree.setColumnCount(2)
-        self.tree.setUniformRowHeights(True)
-        self.tree.itemSelectionChanged.connect(self._tree_selection_changed)
+        self.tree = self._make_tree()
+        self.tree_composition = self._make_tree()
+        self.tree_tabs = QTabWidget()
+        self.tree_tabs.addTab(self.tree, "")
+        self.tree_tabs.addTab(self.tree_composition, "")
+        self.tree_tabs.currentChanged.connect(self._tree_tab_changed)
+        self.tree_tabs.setCurrentIndex(
+            1 if self.settings.window.get("tree_mode") == "composition" else 0
+        )
 
         self.table = QTableView()
         self.table.setModel(self.proxy)
@@ -149,7 +155,7 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(self.detail_box, 1)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self.tree)
+        splitter.addWidget(self.tree_tabs)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 3)
@@ -157,6 +163,34 @@ class MainWindow(QMainWindow):
 
         self.status_label = QLabel()
         self.statusBar().addWidget(self.status_label)
+
+    def _make_tree(self) -> QTreeWidget:
+        tree = QTreeWidget()
+        tree.setColumnCount(2)
+        tree.setUniformRowHeights(True)
+        tree.itemSelectionChanged.connect(self._tree_selection_changed)
+        return tree
+
+    def _active_tree(self) -> QTreeWidget:
+        return self.tree_tabs.currentWidget()
+
+    def _tree_tab_changed(self, index: int) -> None:
+        mode = "composition" if index == 1 else "structure"
+        self.settings.window["tree_mode"] = mode
+        self.settings.save()
+        tree = self.tree_composition if index == 1 else self.tree
+        target = None
+        for index in range(tree.topLevelItemCount()):
+            item = tree.topLevelItem(index)
+            data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+            if self._system_id and data.get("system_id") == self._system_id:
+                target = item
+                break
+        if target is None and tree.topLevelItemCount():
+            target = tree.topLevelItem(0)
+        if target is not None:
+            tree.setCurrentItem(target)
+        self._apply_selection(tree)
 
     # -- language -----------------------------------------------------------
     def _apply_language(self) -> None:
@@ -168,7 +202,10 @@ class MainWindow(QMainWindow):
         self.action_locations.setText(tr_("locations"))
         self.btn_save_location.setText(tr_("save_location"))
         self.search.setPlaceholderText(tr_("search"))
-        self.tree.setHeaderLabels([tr_("node"), tr_("info")])
+        for tree in (self.tree, self.tree_composition):
+            tree.setHeaderLabels([tr_("node"), tr_("info")])
+        self.tree_tabs.setTabText(0, tr_("structure"))
+        self.tree_tabs.setTabText(1, tr_("composition"))
         self.detail_box.setTitle(tr_("detail"))
         self.btn_rename.setText(tr_("edit_name"))
         self.btn_comment.setText(tr_("edit_comment"))
@@ -219,21 +256,11 @@ class MainWindow(QMainWindow):
         }
 
         previous_system = self._system_id
-        self.tree.blockSignals(True)
-        self.tree.clear()
+        for tree in (self.tree, self.tree_composition):
+            tree.blockSignals(True)
+            tree.clear()
         for summary in systems:
-            top = QTreeWidgetItem([summary.name, summary.entry_point or ""])
-            top.setData(
-                0,
-                Qt.ItemDataRole.UserRole,
-                {
-                    "kind": "system",
-                    "system_id": summary.system_id,
-                    "entity_type": "system",
-                    "entity_id": summary.system_id,
-                    "address": "",
-                },
-            )
+            top = self._system_item(summary)
             self.tree.addTopLevelItem(top)
             composition = {
                 row["address"]: row
@@ -241,16 +268,70 @@ class MainWindow(QMainWindow):
             }
             self._fill_children(top, summary.system_id, names, composition)
             top.setExpanded(True)
-        self.tree.blockSignals(False)
+
+            composition_top = self._system_item(summary)
+            self.tree_composition.addTopLevelItem(composition_top)
+            self._fill_composition(composition_top, summary.system_id, names)
+            composition_top.setExpanded(True)
+        for tree in (self.tree, self.tree_composition):
+            tree.blockSignals(False)
+
         self.status_label.setText(
             f"{tr(self.language, 'systems')}: {len(systems)}   "
             f"{tr(self.language, 'devices')}: {sum(item.devices for item in systems)}"
         )
 
         self._restore_selection(previous_system)
-        self._rebuild_location_filter()
-        self._reload_table()
-        self._update_detail()
+        if self._active_tree().selectedItems():
+            self._apply_selection(self._active_tree())
+        else:
+            self._rebuild_location_filter()
+            self._reload_table()
+            self._update_detail()
+
+    def _system_item(self, summary) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([summary.name, summary.entry_point or ""])
+        item.setData(
+            0,
+            Qt.ItemDataRole.UserRole,
+            {
+                "kind": "system",
+                "system_id": summary.system_id,
+                "entity_type": "system",
+                "entity_id": summary.system_id,
+                "address": "",
+            },
+        )
+        return item
+
+    def _fill_composition(
+        self, parent_item: QTreeWidgetItem, system_id: str, names: dict
+    ) -> None:
+        for node in sorted(system_nodes(self.conn, system_id), key=lambda n: n["address"]):
+            if node["kind"] not in ("chassis", "segment"):
+                continue
+            label = names.get(node["node_id"])
+            if not label:
+                label = tr(self.language, "chassis")
+                if node["address"]:
+                    label = f"{label} {node['address']}"
+            item = QTreeWidgetItem(
+                [label, self._chassis_text(system_id, node["address"])]
+            )
+            item.setData(
+                0,
+                Qt.ItemDataRole.UserRole,
+                {
+                    "kind": "node",
+                    "system_id": system_id,
+                    "node_id": node["node_id"],
+                    "node_kind": node["kind"],
+                    "address": node["address"],
+                    "entity_type": "node",
+                    "entity_id": node["node_id"],
+                },
+            )
+            parent_item.addChild(item)
 
     def _fill_children(
         self,
@@ -384,21 +465,28 @@ class MainWindow(QMainWindow):
         )
 
     def _restore_selection(self, system_id: str | None) -> None:
-        target = None
-        for index in range(self.tree.topLevelItemCount()):
-            item = self.tree.topLevelItem(index)
-            data = item.data(0, Qt.ItemDataRole.UserRole) or {}
-            if system_id and data.get("system_id") == system_id:
-                target = item
-                break
-            if target is None:
-                target = item
-        if target is not None:
-            self.tree.setCurrentItem(target)
+        for tree in (self.tree, self.tree_composition):
+            target = None
+            for index in range(tree.topLevelItemCount()):
+                item = tree.topLevelItem(index)
+                data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+                if system_id and data.get("system_id") == system_id:
+                    target = item
+                    break
+                if target is None:
+                    target = item
+            if target is not None:
+                tree.blockSignals(True)
+                tree.setCurrentItem(target)
+                tree.blockSignals(False)
 
     # -- selection ----------------------------------------------------------
     def _tree_selection_changed(self) -> None:
-        items = self.tree.selectedItems()
+        tree = self.sender() if isinstance(self.sender(), QTreeWidget) else None
+        self._apply_selection(tree or self._active_tree())
+
+    def _apply_selection(self, tree) -> None:
+        items = tree.selectedItems() if tree is not None else []
         if not items:
             return
         data = items[0].data(0, Qt.ItemDataRole.UserRole) or {}
@@ -474,11 +562,14 @@ class MainWindow(QMainWindow):
         if entity_type == "node":
             current = self._names.get(entity_id, "")
         elif entity_type == "system":
-            for index in range(self.tree.topLevelItemCount()):
-                item = self.tree.topLevelItem(index)
-                data = item.data(0, Qt.ItemDataRole.UserRole) or {}
-                if data.get("system_id") == entity_id:
-                    current = item.text(0)
+            for tree in (self.tree, self.tree_composition):
+                for index in range(tree.topLevelItemCount()):
+                    item = tree.topLevelItem(index)
+                    data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+                    if data.get("system_id") == entity_id:
+                        current = item.text(0)
+                        break
+                if current:
                     break
         text, ok = QInputDialog.getText(
             self, tr(self.language, "edit_name"), tr(self.language, "edit_name"), text=current
