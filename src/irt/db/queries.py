@@ -304,7 +304,14 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
         FROM proj_observed_current o
         LEFT JOIN device d ON d.device_id = o.device_id
         LEFT JOIN proj_device_current c ON c.device_id = o.device_id
+        LEFT JOIN proj_placement_current p ON p.device_id = o.device_id
         WHERE o.system_id = ?
+          AND (
+              o.kind <> 'present'
+              OR o.node_id IS NULL
+              OR p.location_id IS NULL
+              OR o.node_id = p.location_id
+          )
         """,
         (system_id,),
     ).fetchall()
