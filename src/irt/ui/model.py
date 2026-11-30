@@ -125,12 +125,13 @@ def _kind_label(language: str, kind: str | None) -> str:
     return ""
 
 
-class SearchProxy(QSortFilterProxyModel):
-    """Case-insensitive search over the visible composition fields."""
+class ColumnFilterProxy(QSortFilterProxyModel):
+    """Global search plus OR-within / AND-between column filters."""
 
     _FIELDS = (
         "system",
         "address",
+        "name",
         "room",
         "rack",
         "kind",
@@ -144,16 +145,58 @@ class SearchProxy(QSortFilterProxyModel):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._needle = ""
+        self._column_filters: dict[int, list[str]] = {}
 
     def set_search(self, text: str) -> None:
-        self._needle = text.strip().lower()
+        self._needle = text.strip().casefold()
+        self.invalidateFilter()
+
+    def set_column_filters(self, filters: dict[str, list[str]]) -> None:
+        self._column_filters = {}
+        for name, tokens in filters.items():
+            if name not in COLUMNS:
+                continue
+            cleaned = [token.strip().casefold() for token in tokens if token.strip()]
+            if cleaned:
+                self._column_filters[COLUMNS.index(name)] = cleaned
         self.invalidateFilter()
 
     def filterAcceptsRow(self, source_row, source_parent) -> bool:
-        if not self._needle:
-            return True
         model = self.sourceModel()
         index = model.index(source_row, 0, source_parent)
         row = model.data(index, Qt.ItemDataRole.UserRole) or {}
-        haystack = " ".join(str(row.get(field) or "") for field in self._FIELDS).lower()
-        return self._needle in haystack
+        if self._needle:
+            haystack = " ".join(
+                str(row.get(field) or "") for field in self._FIELDS
+            ).casefold()
+            if self._needle not in haystack:
+                return False
+        for column, tokens in self._column_filters.items():
+            if not any(
+                self._matches(model, source_row, source_parent, row, column, token)
+                for token in tokens
+            ):
+                return False
+        return True
+
+    def _matches(self, model, source_row, source_parent, row, column, token) -> bool:
+        name = COLUMNS[column]
+        index = model.index(source_row, column, source_parent)
+        display = str(model.data(index, Qt.ItemDataRole.DisplayRole) or "")
+        if name == "address":
+            raw = str(row.get("address") or "")
+            if token == "root":
+                # The root chassis row and its own bp/<n> slots, not remote
+                # chassis behind ControlNet.
+                return raw == "" or (raw.startswith("bp/") and raw[3:].isdigit())
+            haystack = " ".join(
+                (display, raw, str(row.get("name") or ""))
+            ).casefold()
+            return token in haystack
+        if name == "kind":
+            raw = str(row.get("kind") or "")
+            haystack = " ".join(
+                (display, raw, tr("ru", raw), tr("en", raw))
+            ).casefold()
+            return token in haystack
+        return token in display.casefold()

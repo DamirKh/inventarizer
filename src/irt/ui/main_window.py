@@ -6,7 +6,7 @@ import sqlite3
 import time
 from collections import defaultdict
 
-from PyQt6.QtCore import Qt, QThread
+from PyQt6.QtCore import Qt, QThread, QTimer
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -54,8 +54,9 @@ from irt.db.repo import set_node_location
 from irt.db.topology import redundancy_events
 from irt.ui.busy import busy
 from irt.ui.dialogs import DiffDialog, ScanDialog
+from irt.ui.filters import ColumnFilterBar
 from irt.ui.i18n import LANGUAGES, tr
-from irt.ui.model import COLUMNS, CompositionModel, SearchProxy
+from irt.ui.model import COLUMNS, ColumnFilterProxy, CompositionModel
 from irt.ui.worker import ScanWorker
 
 
@@ -74,9 +75,11 @@ class MainWindow(QMainWindow):
         self._unchecked: set[str] = set()
         self._rows_by_system: dict[str, list[dict]] = {}
         self._syncing_checks = False
+        self._suppressed_filter_item: QTreeWidgetItem | None = None
+        self._location_system = ""
 
         self.model = CompositionModel(self.language)
-        self.proxy = SearchProxy(self)
+        self.proxy = ColumnFilterProxy(self)
         self.proxy.setSourceModel(self.model)
 
         self._build_ui()
@@ -98,11 +101,8 @@ class MainWindow(QMainWindow):
         self.search = QLineEdit()
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.proxy.set_search)
+        self.search.textChanged.connect(self._filters_changed)
         self.toolbar.addWidget(self.search)
-
-        self.location_combo = QComboBox()
-        self.location_combo.currentIndexChanged.connect(self._location_changed)
-        self.toolbar.addWidget(self.location_combo)
 
         self.lang_combo = QComboBox()
         for code, label in LANGUAGES.items():
@@ -147,6 +147,10 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().setVisible(False)
         self.table.selectionModel().selectionChanged.connect(self._table_selection_changed)
 
+        self.filter_bar = ColumnFilterBar(COLUMNS, self.language)
+        self.filter_bar.attach(self.table)
+        self.filter_bar.changed.connect(self._filters_changed)
+
         self.detail = QTextEdit()
         self.detail.setReadOnly(True)
         self.detail.setMinimumHeight(110)
@@ -174,6 +178,7 @@ class MainWindow(QMainWindow):
         right = QWidget()
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.addWidget(self.filter_bar)
         right_layout.addWidget(self.table, 3)
         card = QWidget()
         card_layout = QVBoxLayout(card)
@@ -208,6 +213,7 @@ class MainWindow(QMainWindow):
         tree.setUniformRowHeights(True)
         tree.itemSelectionChanged.connect(self._tree_selection_changed)
         tree.itemChanged.connect(self._tree_item_changed)
+        tree.itemClicked.connect(self._tree_item_clicked)
         return tree
 
     def _active_tree(self) -> QTreeWidget:
@@ -244,6 +250,7 @@ class MainWindow(QMainWindow):
         self.btn_save_location.setText(tr_("save_location"))
         self.search.setPlaceholderText(tr_("search"))
         self.system_filter.setPlaceholderText(tr_("system_filter"))
+        self.filter_bar.set_language(self.language)
         for tree in (self.tree, self.tree_composition):
             tree.setHeaderLabels([tr_("node"), tr_("info")])
         self.tree_tabs.setTabText(0, tr_("structure"))
@@ -340,15 +347,13 @@ class MainWindow(QMainWindow):
             tree.blockSignals(False)
 
         self._sync_all_check()
-        self._update_status()
 
         self._restore_selection(previous_system)
         self._apply_system_filter(apply_selection=False)
-        self._rebuild_location_filter()
+        self._reload_table()
         if self._active_tree().selectedItems():
             self._apply_selection(self._active_tree())
         else:
-            self._reload_table()
             self._update_detail()
 
     def _system_item(self, summary, checked: bool) -> QTreeWidgetItem:
@@ -482,9 +487,9 @@ class MainWindow(QMainWindow):
 
     def _composition(self) -> list[dict]:
         rows: list[dict] = []
-        for system_id in self._checked_system_ids():
-            rows.extend(self._rows_by_system.get(system_id, ()))
-        return self._filter_locations(rows)
+        for summary in self._systems:
+            rows.extend(self._rows_by_system.get(summary.system_id, ()))
+        return rows
 
     def _with_locations(self, rows: list[dict], system_id: str) -> list[dict]:
         nodes = self._nodes_by_system.get(system_id, {})
@@ -497,6 +502,7 @@ class MainWindow(QMainWindow):
         system_name = self._system_names.get(system_id, "")
         for row in rows:
             row["system"] = system_name
+            row["system_id"] = system_id
             node_id = row.get("node_id")
             if not node_id:
                 node = by_address.get(row.get("address"))
@@ -522,18 +528,9 @@ class MainWindow(QMainWindow):
             row["room"] = self._names.get(room_id, "") if room_id else ""
         return rows
 
-    def _filter_locations(self, rows: list[dict]) -> list[dict]:
-        selected = self.location_combo.currentData() or ("all", None, None)
-        kind, room_id, rack_id = selected
-        if kind == "room":
-            return [row for row in rows if row.get("_room_id") == room_id]
-        if kind == "rack":
-            return [row for row in rows if row.get("_rack_id") == rack_id]
-        return rows
-
     def _reload_table(self) -> None:
         self.model.system_name = self._system_names.get(self._system_id or "", "")
-        rows = self._scope_rows(self._composition(), self._current)
+        rows = self._composition()
         self.model.set_rows(rows)
         self._fit_columns(rows)
         header = self.table.horizontalHeader()
@@ -542,6 +539,7 @@ class MainWindow(QMainWindow):
         header.setSectionResizeMode(
             COLUMNS.index("model"), QHeaderView.ResizeMode.Stretch
         )
+        self._update_status()
 
     def _fit_columns(self, rows: list[dict]) -> None:
         """Fit columns from a sample: resizing all 4000 rows is too slow."""
@@ -556,54 +554,15 @@ class MainWindow(QMainWindow):
                 width = max(width, metrics.horizontalAdvance(str(value)) + 16)
             header.resizeSection(column, min(width, 360))
 
-    def _scope_rows(self, rows: list[dict], current: dict | None) -> list[dict]:
-        current = current or {}
-        if current.get("kind") == "system":
-            return rows
-        node_kind = current.get("node_kind")
-        address = current.get("address") or ""
-        if node_kind == "slot":
-            return [row for row in rows if row["address"] == address]
-        if node_kind in ("chassis", "segment"):
-            # Only the chassis itself and modules in its own slots, not the
-            # remote chassis reachable through its ControlNet adapters.
-            scoped: list[dict] = []
-            if address == "":
-                for row in rows:
-                    if row["address"] == "":
-                        scoped.append(row)
-                    elif row["address"].startswith("bp/"):
-                        tail = row["address"][3:]
-                        if tail.isdigit():
-                            scoped.append(row)
-                return scoped
-            prefix = f"{address}/bp/"
-            for row in rows:
-                if row["address"] == address:
-                    scoped.append(row)
-                elif row["address"].startswith(prefix):
-                    tail = row["address"][len(prefix):]
-                    if tail.isdigit():
-                        scoped.append(row)
-            return scoped
-        return rows
-
     def _restore_selection(self, system_id: str | None) -> None:
-        checked = set(self._checked_system_ids())
         for tree in (self.tree, self.tree_composition):
-            fallback = None
             target = None
             for index in range(tree.topLevelItemCount()):
                 item = tree.topLevelItem(index)
                 data = item.data(0, Qt.ItemDataRole.UserRole) or {}
-                item_id = data.get("system_id")
-                if item_id in checked and fallback is None:
-                    fallback = item
-                if system_id and item_id == system_id and item_id in checked:
+                if system_id and data.get("system_id") == system_id:
                     target = item
                     break
-            if target is None:
-                target = fallback
             if target is None and tree.topLevelItemCount():
                 target = tree.topLevelItem(0)
             if target is not None:
@@ -620,17 +579,20 @@ class MainWindow(QMainWindow):
         ]
 
     def _update_status(self) -> None:
-        checked = set(self._checked_system_ids())
-        devices = sum(
-            summary.devices
-            for summary in self._systems
-            if summary.system_id in checked
-        )
+        checked = len(self._checked_system_ids())
+        devices = sum(summary.devices for summary in self._systems)
+        shown = self.proxy.rowCount()
+        total = self.model.rowCount()
         self.status_label.setText(
             f"{tr(self.language, 'systems')}: {len(self._systems)} "
-            f"({tr(self.language, 'checked')} {len(checked)})   "
-            f"{tr(self.language, 'devices')}: {devices}"
+            f"({tr(self.language, 'for_scan')} {checked})   "
+            f"{tr(self.language, 'devices')}: {devices}   "
+            f"{tr(self.language, 'shown')}: {shown}/{total}"
         )
+
+    def _filters_changed(self) -> None:
+        self.proxy.set_column_filters(self.filter_bar.filters())
+        self._update_status()
 
     def _sync_all_check(self) -> None:
         total = len(self._systems)
@@ -692,22 +654,15 @@ class MainWindow(QMainWindow):
             self._unchecked = {summary.system_id for summary in self._systems}
         self._save_unchecked()
         self._sync_checkboxes()
-        self._rebuild_location_filter()
-        self._reload_table()
         self._update_status()
 
-    def _set_system_checked(
-        self, system_id: str, checked: bool, *, reload: bool = True
-    ) -> None:
+    def _set_system_checked(self, system_id: str, checked: bool) -> None:
         if checked:
             self._unchecked.discard(system_id)
         else:
             self._unchecked.add(system_id)
         self._save_unchecked()
         self._sync_checkboxes()
-        if reload:
-            self._rebuild_location_filter()
-            self._reload_table()
         self._update_status()
 
     def _save_unchecked(self) -> None:
@@ -745,21 +700,33 @@ class MainWindow(QMainWindow):
         self._set_system_checked(
             system_id, item.checkState(0) == Qt.CheckState.Checked
         )
+        # The checkbox click must not also add a table filter.
+        self._suppressed_filter_item = item
+        QTimer.singleShot(0, self._clear_suppressed_filter)
+
+    def _clear_suppressed_filter(self) -> None:
+        self._suppressed_filter_item = None
+
+    def _tree_item_clicked(self, item: QTreeWidgetItem, column: int) -> None:
+        if item is self._suppressed_filter_item:
+            self._suppressed_filter_item = None
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+        if data.get("kind") == "system":
+            self.filter_bar.add_token("system", item.text(0))
+            return
+        if data.get("node_kind") != "chassis":
+            return
+        system_name = self._system_names.get(data.get("system_id"), "")
+        if system_name:
+            self.filter_bar.add_token("system", system_name)
+        address = data.get("address") or ""
+        self.filter_bar.add_token("address", address or "root")
 
     # -- selection ----------------------------------------------------------
     def _tree_selection_changed(self) -> None:
         tree = self.sender() if isinstance(self.sender(), QTreeWidget) else None
-        target = tree or self._active_tree()
-        items = target.selectedItems()
-        if items:
-            data = items[0].data(0, Qt.ItemDataRole.UserRole) or {}
-            system_id = data.get("system_id")
-            if system_id and system_id in self._unchecked:
-                # Clicking a system that is filtered out brings it back into
-                # view; unchecking it again is a deliberate separate click.
-                self._set_system_checked(system_id, True, reload=False)
-        self._apply_selection(target)
-
+        self._apply_selection(tree or self._active_tree())
 
     def _apply_selection(self, tree) -> None:
         items = tree.selectedItems() if tree is not None else []
@@ -769,8 +736,7 @@ class MainWindow(QMainWindow):
         self._current = data
         self._system_id = data.get("system_id")
         self._node_prefix = "" if data.get("kind") == "system" else (data.get("address") or "")
-        self._rebuild_location_filter()
-        self._reload_table()
+        self.table.clearSelection()
         self._update_detail()
 
     def _table_selection_changed(self) -> None:
@@ -943,71 +909,25 @@ class MainWindow(QMainWindow):
         dialog.exec()
         self.refresh()
 
-    def _rebuild_location_filter(self) -> None:
-        names = self._names
-        checked = self._checked_system_ids()
-        labelled = len(checked) > 1
-        previous = self.location_combo.currentData() or ("all", None, None)
-
-        self.location_combo.blockSignals(True)
-        self.location_combo.clear()
-        self.location_combo.addItem(
-            tr(self.language, "all_locations"), ("all", None, None)
-        )
-        for system_id in checked:
-            catalog = self._catalog_by_system.get(system_id, ())
-            rooms = sorted(
-                (item for item in catalog if item["kind"] == "room"),
-                key=lambda item: names.get(item["node_id"], "").lower(),
-            )
-            racks = [item for item in catalog if item["kind"] == "rack"]
-            prefix = (
-                f"{self._system_names.get(system_id, '')}: " if labelled else ""
-            )
-            for room in rooms:
-                room_id = room["node_id"]
-                room_name = names.get(room_id) or tr(self.language, "room")
-                self.location_combo.addItem(
-                    f"{prefix}{room_name}", ("room", room_id, None)
-                )
-                for rack in racks:
-                    if rack["parent_id"] != room_id:
-                        continue
-                    rack_name = names.get(rack["node_id"]) or tr(self.language, "rack")
-                    self.location_combo.addItem(
-                        f"    {prefix}{rack_name}",
-                        ("rack", room_id, rack["node_id"]),
-                    )
-            for rack in racks:
-                if any(room["node_id"] == rack["parent_id"] for room in rooms):
-                    continue
-                rack_name = names.get(rack["node_id"]) or tr(self.language, "rack")
-                self.location_combo.addItem(
-                    f"    {prefix}{rack_name}",
-                    ("rack", None, rack["node_id"]),
-                )
-
-        for index in range(self.location_combo.count()):
-            if self.location_combo.itemData(index) == previous:
-                self.location_combo.setCurrentIndex(index)
-                break
-        self.location_combo.blockSignals(False)
-
-    def _location_changed(self) -> None:
-        self._reload_table()
-
-    def _location_target(self) -> str | None:
-        current = self._current or {}
-        if current.get("node_kind") in ("chassis", "segment"):
-            return current.get("node_id")
+    def _location_scope(self) -> tuple[str, str | None]:
         row = self._selected_row()
         if row is not None and row.get("kind") == "chassis":
-            node = self._node_for_address(row.get("address"))
-            return node["node_id"] if node else None
-        return None
+            system_id = row.get("system_id") or self._system_id or ""
+            node = self._node_for_address(row.get("address"), system_id)
+            return system_id, node["node_id"] if node else None
+        current = self._current or {}
+        if current.get("node_kind") in ("chassis", "segment"):
+            return (
+                current.get("system_id") or self._system_id or "",
+                current.get("node_id"),
+            )
+        return self._system_id or "", None
 
-    def _node_for_address(self, address: str | None):
-        nodes = self._nodes_by_system.get(self._system_id or "", {})
+    def _location_target(self) -> str | None:
+        return self._location_scope()[1]
+
+    def _node_for_address(self, address: str | None, system_id: str | None = None):
+        nodes = self._nodes_by_system.get(system_id or self._system_id or "", {})
         for node in nodes.values():
             if node["address"] == (address or ""):
                 return node
@@ -1029,8 +949,8 @@ class MainWindow(QMainWindow):
         ]
 
     def _refresh_location_editors(self) -> None:
-        system_id = self._system_id or ""
-        target = self._location_target()
+        system_id, target = self._location_scope()
+        self._location_system = system_id
         enabled = target is not None
         self.room_combo.setEnabled(enabled)
         self.rack_combo.setEnabled(enabled)
@@ -1063,10 +983,12 @@ class MainWindow(QMainWindow):
 
         self._populate_racks(system_id, self.room_combo.currentData(), rack_id)
 
-    def _node_for_id(self, node_id: str | None):
+    def _node_for_id(self, node_id: str | None, system_id: str | None = None):
         if not node_id:
             return None
-        return self._nodes_by_system.get(self._system_id or "", {}).get(node_id)
+        return self._nodes_by_system.get(
+            system_id or self._location_system or self._system_id or "", {}
+        ).get(node_id)
 
     def _populate_racks(
         self, system_id: str, room_id: str | None, selected: str | None
@@ -1085,7 +1007,9 @@ class MainWindow(QMainWindow):
 
     def _room_changed(self) -> None:
         self._populate_racks(
-            self._system_id or "", self.room_combo.currentData(), None
+            self._location_system or self._system_id or "",
+            self.room_combo.currentData(),
+            None,
         )
 
     def save_location(self) -> None:

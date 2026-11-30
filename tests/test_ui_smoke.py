@@ -267,10 +267,11 @@ def test_system_items_have_checkboxes(window):
     assert item.checkState(0) == Qt.CheckState.Checked
 
 
-def test_unchecking_a_system_hides_its_rows(window):
+def test_unchecking_a_system_does_not_hide_its_rows(window):
     item = window.tree.topLevelItem(0)
     item.setCheckState(0, Qt.CheckState.Unchecked)
-    assert window.model.rowCount() == 0
+    assert window.model.rowCount() == 2
+    assert window._scan_targets() == ([], [])
     assert "sys-1" in window.settings.window["unchecked_systems"]
 
     item.setCheckState(0, Qt.CheckState.Checked)
@@ -278,7 +279,7 @@ def test_unchecking_a_system_hides_its_rows(window):
     assert "sys-1" not in window.settings.window["unchecked_systems"]
 
 
-def test_checked_systems_are_combined_in_the_table(window):
+def test_table_shows_all_systems_regardless_of_checkboxes(window):
     second = _add_system(window, "Plant B", "10.0.0.2", "BB")
     assert window.model.rowCount() == 4
     column = COLUMNS.index("system")
@@ -289,7 +290,7 @@ def test_checked_systems_are_combined_in_the_table(window):
     assert names == {"sys-1", "Plant B"}
 
     _system_item(window, second).setCheckState(0, Qt.CheckState.Unchecked)
-    assert window.model.rowCount() == 2
+    assert window.model.rowCount() == 4
 
     targets, missing = window._scan_targets()
     assert [target[0] for target in targets] == ["sys-1"]
@@ -301,15 +302,17 @@ def test_checked_systems_are_combined_in_the_table(window):
     assert missing == []
 
 
-def test_check_all_toggle(window):
-    _add_system(window, "Plant B", "10.0.0.2", "BB")
+def test_check_all_toggle_only_changes_scan_targets(window):
+    second = _add_system(window, "Plant B", "10.0.0.2", "BB")
     assert window.model.rowCount() == 4
 
     window.check_all.setChecked(False)
-    assert window.model.rowCount() == 0
+    assert window.model.rowCount() == 4
+    assert window._scan_targets()[0] == []
 
     window.check_all.setChecked(True)
     assert window.model.rowCount() == 4
+    assert {target[0] for target in window._scan_targets()[0]} == {"sys-1", second}
 
 
 def test_systems_without_an_entry_point_are_reported(window):
@@ -332,15 +335,13 @@ def test_systems_without_an_entry_point_are_reported(window):
     assert missing == ["No IP"]
 
 
-def test_selecting_an_unchecked_system_brings_it_back(window):
+def test_clicking_a_system_adds_a_system_filter(window):
     second = _add_system(window, "Plant B", "10.0.0.2", "BB")
     item = _system_item(window, second)
-    item.setCheckState(0, Qt.CheckState.Unchecked)
-    assert window.model.rowCount() == 2
 
-    window.tree.setCurrentItem(item)
-    assert item.checkState(0) == Qt.CheckState.Checked
-    assert window.model.rowCount() == 4
+    window.tree.itemClicked.emit(item, 0)
+    assert window.filter_bar.filters()["system"] == ["Plant B"]
+    assert window.proxy.rowCount() == 2
 
 
 def test_scan_dialog_lists_only_checked_systems(window):
@@ -413,7 +414,7 @@ def test_unchecked_systems_survive_refresh(window):
 
     item = window.tree.topLevelItem(0)
     assert item.checkState(0) == Qt.CheckState.Unchecked
-    assert window.model.rowCount() == 0
+    assert window.model.rowCount() == 2
 
 
 def test_system_filter_hides_non_matching_systems(window):
@@ -455,3 +456,103 @@ def test_system_filter_survives_refresh(window):
     assert _system_item(window, "sys-1").isHidden()
     assert not _system_item(window, second).isHidden()
     assert window.tree.currentItem() is _system_item(window, second)
+
+
+def _set_filter(window, column: str, text: str) -> None:
+    window.filter_bar.edits[COLUMNS.index(column)].setText(text)
+
+
+def _table_systems(window) -> list[str]:
+    column = COLUMNS.index("system")
+    return [
+        window.proxy.data(window.proxy.index(row, column))
+        for row in range(window.proxy.rowCount())
+    ]
+
+
+def test_filter_bar_has_a_field_for_every_column(window):
+    assert len(window.filter_bar.edits) == len(COLUMNS)
+    assert window.filter_bar.reset_button.text() == "*"
+
+
+def test_column_filters_are_or_within_and_and_between(window):
+    _add_system(window, "Plant B", "10.0.0.2", "BB")
+
+    _set_filter(window, "system", "sys-1; Plant B")
+    assert window.proxy.rowCount() == 4
+
+    _set_filter(window, "system", "sys-1")
+    _set_filter(window, "address", "root")
+    assert window.proxy.rowCount() == 2
+    assert set(_table_systems(window)) == {"sys-1"}
+
+
+def test_column_filters_are_case_insensitive(window):
+    _add_system(window, "Plant B", "10.0.0.2", "BB")
+    _set_filter(window, "system", "PLANT b")
+    assert window.proxy.rowCount() == 2
+    assert set(_table_systems(window)) == {"Plant B"}
+
+
+def test_clicking_a_chassis_adds_system_and_address(window):
+    _add_system(window, "Plant B", "10.0.0.2", "BB")
+    top = _system_item(window, "sys-1", window.tree_composition)
+    chassis = top.child(0)
+
+    window.tree_composition.itemClicked.emit(chassis, 0)
+
+    assert window.filter_bar.filters()["system"] == ["sys-1"]
+    assert window.filter_bar.filters()["address"] == ["root"]
+    assert window.proxy.rowCount() == 2
+    assert set(_table_systems(window)) == {"sys-1"}
+
+
+def test_clicking_a_chassis_does_not_duplicate_tokens(window):
+    _add_system(window, "Plant B", "10.0.0.2", "BB")
+    top = _system_item(window, "sys-1", window.tree_composition)
+    chassis = top.child(0)
+
+    window.tree_composition.itemClicked.emit(chassis, 0)
+    window.tree_composition.itemClicked.emit(chassis, 0)
+
+    assert window.filter_bar.filters()["system"] == ["sys-1"]
+    assert window.filter_bar.filters()["address"] == ["root"]
+
+
+def test_checkbox_click_is_not_added_to_the_filters(window):
+    item = window.tree.topLevelItem(0)
+    item.setCheckState(0, Qt.CheckState.Unchecked)
+    window.tree.itemClicked.emit(item, 0)
+
+    assert window.filter_bar.filters()["system"] == []
+    assert item.checkState(0) == Qt.CheckState.Unchecked
+
+
+def test_reset_button_clears_all_column_filters(window):
+    _add_system(window, "Plant B", "10.0.0.2", "BB")
+    _set_filter(window, "system", "Plant B")
+    _set_filter(window, "kind", "Шасси")
+    assert window.proxy.rowCount() == 1
+
+    window.filter_bar.reset_button.click()
+
+    assert all(not tokens for tokens in window.filter_bar.filters().values())
+    assert window.proxy.rowCount() == 4
+
+
+def test_column_filters_survive_refresh(window):
+    _add_system(window, "Plant B", "10.0.0.2", "BB")
+    _set_filter(window, "system", "Plant B")
+
+    window.refresh()
+
+    assert window.filter_bar.filters()["system"] == ["Plant B"]
+    assert window.proxy.rowCount() == 2
+
+
+def test_tree_name_filter_does_not_touch_the_table(window):
+    _add_system(window, "Plant B", "10.0.0.2", "BB")
+    window.system_filter.setText("Plant B")
+
+    assert window.proxy.rowCount() == 4
+    assert window.filter_bar.filters()["system"] == []
