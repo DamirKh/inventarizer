@@ -581,8 +581,41 @@ def test_clicking_a_remote_chassis_adds_its_address(window):
     window.tree_composition.itemClicked.emit(item, 0)
 
     assert window.filter_bar.filters()["system"] == ["sys-1"]
-    assert window.filter_bar.filters()["address"] == ["bp/1/cnet/2"]
+    assert window.filter_bar.filters()["address"] == ["bp/1/cnet/2/bp"]
 
 
 def test_every_column_filter_has_a_clear_button(window):
     assert all(edit.isClearButtonEnabled() for edit in window.filter_bar.edits)
+
+
+def test_chassis_container_path_is_cip_irt_style(window):
+    from irt.ui.model import chassis_container
+
+    assert chassis_container("") == "root"
+    assert chassis_container("bp/2/cnet/1") == "bp/2/cnet/1/bp"
+    assert chassis_container("bp/2/cnet/1/bp") == "bp/2/cnet/1/bp"
+    _ = window
+
+
+def test_container_filter_does_not_match_a_longer_cnet_number(window):
+    from irt.ui.model import ColumnFilterProxy, CompositionModel
+
+    model = CompositionModel("ru")
+    model.set_rows(
+        [
+            {"address": "bp/2/cnet/1", "kind": "chassis", "system": "S"},
+            {"address": "bp/2/cnet/1/bp/0", "kind": "module", "system": "S"},
+            {"address": "bp/2/cnet/10", "kind": "chassis", "system": "S"},
+            {"address": "bp/2/cnet/10/bp/0", "kind": "module", "system": "S"},
+        ]
+    )
+    proxy = ColumnFilterProxy()
+    proxy.setSourceModel(model)
+    proxy.set_column_filters({"address": ["bp/2/cnet/1/bp"]})
+
+    addresses = [
+        proxy.data(proxy.index(row, COLUMNS.index("address")))
+        for row in range(proxy.rowCount())
+    ]
+    assert addresses == ["bp/2/cnet/1/bp", "bp/2/cnet/1/bp/0"]
+    _ = window

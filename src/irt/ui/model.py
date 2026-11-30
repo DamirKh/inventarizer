@@ -32,6 +32,22 @@ COLUMNS = (
 _NO_INDEX = QModelIndex()
 
 
+def chassis_container(address: str | None) -> str:
+    """Path of a chassis container in CIP_IRT style.
+
+    Stored chassis addresses have no trailing segment: a remote chassis is
+    ``bp/2/cnet/1`` and its slots are ``bp/2/cnet/1/bp/<n>``. For display and
+    filtering the container is ``bp/2/cnet/1/bp`` so that a filter matches the
+    chassis and its slots without also matching ``bp/2/cnet/10``.
+    """
+    text = (address or "").strip().rstrip("/")
+    if not text:
+        return "root"
+    if text.endswith("/bp"):
+        return text
+    return f"{text}/bp"
+
+
 class CompositionModel(QAbstractTableModel):
     def __init__(self, language: str, parent=None) -> None:
         super().__init__(parent)
@@ -86,10 +102,7 @@ class CompositionModel(QAbstractTableModel):
         if column == "kind":
             return tr(self.language, row.get("kind") or "module")
         if column == "address" and row.get("kind") == "chassis":
-            return (
-                row.get("name")
-                or ("root" if not row.get("address") else row.get("address"))
-            )
+            return row.get("name") or chassis_container(row.get("address"))
         if column == "firmware" and row.get("kind") == "chassis":
             return row.get("hw_rev") or ""
         if column == "size":
@@ -185,10 +198,21 @@ class ColumnFilterProxy(QSortFilterProxyModel):
         display = str(model.data(index, Qt.ItemDataRole.DisplayRole) or "")
         if name == "address":
             raw = str(row.get("address") or "")
+            folded = raw.casefold()
+            token = token.rstrip("/")
             if token == "root":
                 # The root chassis row and its own bp/<n> slots, not remote
                 # chassis behind ControlNet.
                 return raw == "" or (raw.startswith("bp/") and raw[3:].isdigit())
+            if token.endswith("/bp"):
+                # CIP_IRT-style container path: the chassis itself plus every
+                # slot below .../bp/. This keeps bp/2/cnet/1 apart from
+                # bp/2/cnet/10.
+                base = token[:-3].rstrip("/").casefold()
+                return (
+                    folded in (base, token)
+                    or folded.startswith(token + "/")
+                )
             haystack = " ".join(
                 (display, raw, str(row.get("name") or ""))
             ).casefold()

@@ -56,7 +56,7 @@ from irt.ui.busy import busy
 from irt.ui.dialogs import DiffDialog, ScanDialog
 from irt.ui.filters import ColumnFilterBar
 from irt.ui.i18n import LANGUAGES, tr
-from irt.ui.model import COLUMNS, ColumnFilterProxy, CompositionModel
+from irt.ui.model import COLUMNS, ColumnFilterProxy, CompositionModel, chassis_container
 from irt.ui.worker import ScanWorker
 
 
@@ -391,9 +391,14 @@ class MainWindow(QMainWindow):
             if not label:
                 label = tr(self.language, "chassis")
                 if node["address"]:
-                    label = f"{label} {node['address']}"
+                    label = f"{label} {chassis_container(node['address'])}"
             item = QTreeWidgetItem(
-                [label, self._chassis_text(system_id, node["address"])]
+                [
+                    label,
+                    self._chassis_text(
+                        system_id, node["address"], include_path=False
+                    ),
+                ]
             )
             item.setData(
                 0,
@@ -721,7 +726,7 @@ class MainWindow(QMainWindow):
         if system_name:
             self.filter_bar.add_token("system", system_name)
         address = data.get("address") or ""
-        self.filter_bar.add_token("address", address or "root")
+        self.filter_bar.add_token("address", chassis_container(address))
 
     # -- selection ----------------------------------------------------------
     def _tree_selection_changed(self) -> None:
@@ -767,7 +772,12 @@ class MainWindow(QMainWindow):
                 self.detail.setPlainText(tr(self.language, "select_device"))
             return
         kind = row.get("kind") or "module"
-        address = row.get("address") or self._system_names.get(row.get("system_id", ""), "")
+        if kind == "chassis":
+            address = chassis_container(row.get("address"))
+        else:
+            address = row.get("address") or self._system_names.get(
+                row.get("system_id", ""), ""
+            )
         lines = [
             f"{tr(self.language, 'kind')}: {tr(self.language, kind)}",
             f"{tr(self.language, 'address')}: {address or tr(self.language, 'system')}",
@@ -1133,7 +1143,9 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, tr(self.language, "scan_failed"), message)
 
 
-    def _chassis_text(self, system_id: str, address: str) -> str:
+    def _chassis_text(
+        self, system_id: str, address: str, *, include_path: bool = True
+    ) -> str:
         chassis = self._chassis.get(system_id, {}).get(address)
         if chassis is None:
             return address or tr(self.language, "unknown")
@@ -1166,7 +1178,11 @@ class MainWindow(QMainWindow):
             )
             if label:
                 text = f"{text} · {label}"
-        return f"{address}: {text}" if address else text
+        return (
+            f"{chassis_container(address)}: {text}"
+            if address and include_path
+            else text
+        )
 
 
 def _unknown(language: str) -> str:
