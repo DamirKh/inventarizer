@@ -59,7 +59,9 @@ Backplane / 2 -> Port 2 / 13          узел ControlNet 13
 
 - `irt/scan/cip.py`: одна сессия, route path, UCMM, повторы.
 - `irt/scan/tree.py`: рекурсивный обход, product-specific fallbacks,
-  защита от циклов по серийникам модулей и backplane шасси.
+  защита от циклов по серийникам модулей и backplane шасси. Локальные слоты
+  записываются раньше спуска в ControlNet, чтобы петлевой маршрут не подменял
+  реальное место модуля.
 - Схема v19: миграция убирает дубли шасси, которые старый скан мог создать
   при возврате ControlNet в уже пройденный backplane.
 - `irt/scan/tree.py` + `docs/architecture.md`: виртуальные backplane не

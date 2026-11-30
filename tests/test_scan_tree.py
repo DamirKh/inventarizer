@@ -333,3 +333,26 @@ def test_duplicate_chassis_serial_is_not_walked_twice():
     assert "bp/1/cnet/1" in found
     assert "bp/1/cnet/1/bp/1" not in found
     assert {row.address for row in result.chassis} == {""}
+
+
+def test_local_slots_are_recorded_before_controlnet_descent():
+    root = ()
+    cn_slot = ((1, 1),)
+    local_alias = ((1, 2),)
+    cnet_alias = ((1, 1), (2, 1))
+    transport = FakeTransport(
+        identities={
+            root: _module("root"),
+            cn_slot: _module("cn", product_code=22, name="1756-CN2R/B"),
+            local_alias: _module("alias", product_code=6, name="1756-IB16I/A"),
+            cnet_alias: _module("alias", product_code=6, name="1756-IB16I/A"),
+        },
+        backplanes={root: _backplane("chassis-root", 4, entry_slot=0)},
+        cn_nodes={cn_slot: 1},
+    )
+
+    result = scan_tree(transport, "10.0.0.1")
+    found = _observations(result)
+
+    assert found["bp/2"].attrs["serial"].upper() == "ALIAS"
+    assert "bp/1/cnet/1" not in found

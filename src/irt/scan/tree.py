@@ -271,6 +271,7 @@ class _TreeScanner:
         else:
             return
 
+        pending: list[tuple[Route, str, ModuleInfo, int | None]] = []
         for slot in range(slots):
             if self.stopped():
                 return
@@ -302,6 +303,21 @@ class _TreeScanner:
             self.observe(slot_address, "present", attrs)
             self.node(slot_address, "slot")
 
+            if (
+                is_controlnet_candidate(child)
+                or cn_node is not None
+                or is_virtual_backplane(child)
+                or is_flex_adapter(child)
+            ):
+                pending.append((slot_route, slot_address, child, cn_node))
+
+        # Local slots must be recorded before descending into a ControlNet
+        # network: a module reachable through a redundant CN path could
+        # otherwise be attributed to the remote route instead of its real
+        # local slot.
+        for slot_route, slot_address, child, cn_node in pending:
+            if self.stopped():
+                return
             if is_controlnet_candidate(child) or cn_node is not None:
                 self.scan_controlnet(slot_route, slot_address, depth + 1)
             if is_virtual_backplane(child) or is_flex_adapter(child):
