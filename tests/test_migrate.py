@@ -340,3 +340,124 @@ def test_virtual_backplane_is_detected_by_inverted_serial(tmp_path):
 
     assert snapshot.chassis == []
     assert any("emulated chassis" in warning for warning in snapshot.warnings)
+
+
+def test_migration_v19_removes_same_scan_chassis_loop_duplicates(tmp_path):
+    from irt.db.connect import connect
+    from irt.db.migrate import migrate
+    from irt.db.repo import (
+        append_chassis_observation,
+        append_placement,
+        ensure_device,
+        ensure_node,
+        ensure_station,
+        ensure_system,
+    )
+    from irt.domain.identity import resolve_chassis_identity
+    from irt.domain.models import PlacementRecord
+
+    conn = connect(tmp_path / "loops.db")
+    migrate(conn, target=18)
+    ensure_station(conn, "sta-a", "A", created_at=1, is_local=True)
+    ensure_system(conn, "sys-1", created_at=1, entry_point="10.0.0.1")
+    ensure_node(
+        conn, "root", kind="chassis", address="", system_id="sys-1", created_at=1
+    )
+    ensure_node(
+        conn,
+        "remote",
+        kind="segment",
+        address="bp/2/cnet/2",
+        system_id="sys-1",
+        created_at=1,
+    )
+    device = ensure_device(
+        conn,
+        resolve_chassis_identity(serial="002C415D"),
+        created_at=1,
+        first_seen_at=1,
+        kind="chassis",
+    )
+    for scan_id in ("old-scan", "bad-scan"):
+        conn.execute(
+            "INSERT INTO scan (scan_id, station_id, system_id, started_at,"
+            " finished_at, status) VALUES (?, 'sta-a', 'sys-1', 1, 1, 'ok')",
+            (scan_id,),
+        )
+    append_chassis_observation(
+        conn,
+        obs_id="o1",
+        scan_id="old-scan",
+        station_id="sta-a",
+        system_id="sys-1",
+        address="",
+        device_id=device,
+        serial="002c415d",
+        size=10,
+        hlc="000000000000001-000000",
+        observed_at=1,
+    )
+    append_placement(
+        conn,
+        PlacementRecord(
+            device_id=device,
+            hlc="000000000000001-000001",
+            valid_from=1,
+            location_id="root",
+            life_status="in_service",
+            source="scan",
+            scan_id="old-scan",
+        ),
+    )
+    for index, address in enumerate(("bp/2/cnet/2", "bp/2/cnet/2/bp/3/cnet/20")):
+        append_chassis_observation(
+            conn,
+            obs_id=f"o{index + 2}",
+            scan_id="bad-scan",
+            station_id="sta-a",
+            system_id="sys-1",
+            address=address,
+            device_id=device,
+            serial="002c415d",
+            size=10,
+            hlc=f"000000000000002-00000{index}",
+            observed_at=2,
+        )
+        if index == 0:
+            node_id = "remote"
+        else:
+            ensure_node(
+                conn,
+                "nested",
+                kind="segment",
+                address=address,
+                system_id="sys-1",
+                created_at=2,
+            )
+            node_id = "nested"
+        append_placement(
+            conn,
+            PlacementRecord(
+                device_id=device,
+                hlc=f"000000000000002-00001{index}",
+                valid_from=2,
+                location_id=node_id,
+                life_status="in_service",
+                source="scan",
+                scan_id="bad-scan",
+            ),
+        )
+    assert migrate(conn) == 19
+    assert [
+        row["address"]
+        for row in conn.execute(
+            "SELECT address FROM chassis_observation WHERE UPPER(serial) = '002C415D'"
+        )
+    ] == [""]
+    assert [
+        row["address"]
+        for row in conn.execute(
+            "SELECT n.address FROM placement p JOIN node n ON n.node_id = p.location_id"
+        )
+    ] == [""]
+    conn.close()

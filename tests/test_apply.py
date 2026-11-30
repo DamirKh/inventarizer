@@ -8,6 +8,7 @@ from irt.db.apply import apply_scan
 from irt.db.clock import load_clock, save_clock
 from irt.db.repo import ensure_station, ensure_system
 from irt.domain.hlc import HLC
+from irt.domain.models import ChassisRecord
 from irt.scan.base import RawNode, RawObservation, ScanResult
 
 
@@ -361,3 +362,23 @@ def test_enrichment_is_stored_and_preserved(db, scan_env, clock):
     assert state["module_name"] == "Main controller"
     assert state["program_name"] == "MainProgram"
     assert state["cn_node"] == 5
+
+
+def test_duplicate_chassis_record_from_a_route_loop_is_ignored(db, scan_env, clock):
+    result = ScanResult(
+        system_id="sys-1",
+        started_at=scan_env.now,
+        finished_at=scan_env.now + 1,
+        nodes=(RawNode(address="", kind="chassis"),),
+        chassis=(
+            ChassisRecord(address="", serial="002C415D", size=10),
+            ChassisRecord(address="bp/2/cnet/2", serial="002c415d", size=10),
+        ),
+        stats={"entry_point": "10.0.0.1"},
+    )
+
+    apply(db, scan_env, clock, result)
+
+    assert db.execute("SELECT COUNT(*) FROM chassis_observation").fetchone()[0] == 1
+    assert db.execute("SELECT address FROM chassis_observation").fetchone()[0] == ""
+    assert db.execute("SELECT COUNT(*) FROM placement").fetchone()[0] == 1

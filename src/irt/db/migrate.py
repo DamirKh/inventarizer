@@ -860,6 +860,79 @@ def _migration_v18(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_v19(conn: sqlite3.Connection) -> None:
+    """Remove chassis loop duplicates produced by one scan.
+
+    A ControlNet route can lead back to an already scanned chassis.  Such a
+    scan produced several chassis_observation rows for one serial.  When the
+    serial already has an older observation, drop the whole duplicate group;
+    otherwise keep the shortest address.  Placements written by the same scan
+    are removed too, so the last valid location becomes current again.
+    """
+    groups = conn.execute(
+        """
+        SELECT system_id, scan_id, UPPER(serial) AS serial, MIN(hlc) AS min_hlc
+        FROM chassis_observation
+        WHERE serial IS NOT NULL AND serial <> ''
+        GROUP BY system_id, scan_id, UPPER(serial)
+        HAVING COUNT(*) > 1
+        """
+    ).fetchall()
+    if not groups:
+        return
+
+    conn.execute("DROP TRIGGER IF EXISTS trg_chassis_observation_no_delete")
+    conn.execute("DROP TRIGGER IF EXISTS trg_placement_no_delete")
+    for group in groups:
+        rows = conn.execute(
+            """
+            SELECT obs_id, address, device_id, hlc
+            FROM chassis_observation
+            WHERE system_id = ? AND scan_id = ? AND UPPER(serial) = ?
+            ORDER BY LENGTH(address), address, hlc
+            """,
+            (group["system_id"], group["scan_id"], group["serial"]),
+        ).fetchall()
+        earlier = conn.execute(
+            """
+            SELECT 1 FROM chassis_observation
+            WHERE system_id = ? AND UPPER(serial) = ? AND hlc < ?
+            LIMIT 1
+            """,
+            (group["system_id"], group["serial"], group["min_hlc"]),
+        ).fetchone()
+        keep = None if earlier is not None else (
+            rows[0]["obs_id"] if rows else None
+        )
+        for row in rows:
+            if row["obs_id"] == keep:
+                continue
+            conn.execute(
+                """
+                DELETE FROM placement
+                WHERE scan_id = ? AND device_id = ?
+                  AND location_id IN (
+                      SELECT node_id FROM node
+                      WHERE system_id = ? AND address = ?
+                  )
+                """,
+                (
+                    group["scan_id"],
+                    row["device_id"],
+                    group["system_id"],
+                    row["address"],
+                ),
+            )
+            conn.execute(
+                "DELETE FROM chassis_observation WHERE obs_id = ?",
+                (row["obs_id"],),
+            )
+
+    from irt.db.projections import rebuild
+
+    rebuild(conn)
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
@@ -879,6 +952,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     16: _migration_v16,
     17: _migration_v17,
     18: _migration_v18,
+    19: _migration_v19,
 }
 
 

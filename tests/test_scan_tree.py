@@ -305,3 +305,31 @@ def test_golden_scan_applies_remote_chassis_and_modules(db, env, clock):
         "JOIN device d ON d.device_id = p.device_id WHERE d.serial = 'A0000012'"
     ).fetchone()
     assert placement["address"] == "bp/2/cnet/1/bp/1"
+
+
+def test_duplicate_chassis_serial_is_not_walked_twice():
+    root = ()
+    cn_slot = ((1, 1),)
+    node1 = ((1, 1), (2, 1))
+    transport = FakeTransport(
+        identities={
+            root: _module("root"),
+            cn_slot: _module("cn", product_code=22, name="1756-CN2R/B"),
+            node1: _module("node1", product_code=22, name="1756-CN2R/B"),
+            ((1, 1), (2, 1), (1, 1)): _module(
+                "same-chassis-module", product_code=6, name="1756-IB16I/A"
+            ),
+        },
+        backplanes={
+            root: _backplane("chassis-root", 2, entry_slot=0),
+            node1: _backplane("chassis-root", 2, entry_slot=0),
+        },
+        cn_nodes={cn_slot: 1},
+    )
+
+    result = scan_tree(transport, "10.0.0.1")
+    found = _observations(result)
+
+    assert "bp/1/cnet/1" in found
+    assert "bp/1/cnet/1/bp/1" not in found
+    assert {row.address for row in result.chassis} == {""}

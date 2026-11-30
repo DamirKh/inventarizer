@@ -103,6 +103,7 @@ class _Found:
     nodes: dict[str, str] = field(default_factory=dict)
     chassis: dict[str, ChassisRecord] = field(default_factory=dict)
     seen_serials: set[str] = field(default_factory=set)
+    seen_chassis: set[str] = field(default_factory=set)
     devices: int = 0
     empty: int = 0
     no_response: int = 0
@@ -217,6 +218,15 @@ class _TreeScanner:
             backplane
             and is_inverted_serial(backplane.serial, info.serial)
         )
+        if backplane is not None and backplane.serial and not emulated:
+            chassis_serial = backplane.serial.strip().upper()
+            if chassis_serial in self.found.seen_chassis:
+                # The same physical backplane is reachable through another
+                # route (a ControlNet loop): do not add it again and do not
+                # walk its slots a second time.
+                return
+            self.found.seen_chassis.add(chassis_serial)
+
         if is_root:
             self.node(address, "chassis")
             attrs = module_attrs(info)

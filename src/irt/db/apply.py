@@ -190,7 +190,14 @@ def apply_scan(
             conn, scan, drafts, clock=clock, event_time=event_time
         )
 
+        seen_chassis_serials: set[str] = set()
         for chassis in result.chassis:
+            chassis_key = (chassis.serial or "").strip().upper()
+            if chassis_key:
+                if chassis_key in seen_chassis_serials:
+                    # A route loop can reach the same backplane twice.
+                    continue
+                seen_chassis_serials.add(chassis_key)
             if chassis.is_synthetic:
                 # Emulated by an adapter (e.g. 1784-PCIC): the path is useful
                 # for routing, but there is no physical chassis to inventory.
