@@ -21,7 +21,6 @@ class ProbeModule:
     slot: int | None
     address: str
     info: ModuleInfo
-    module_name: str | None = None
     program_name: str | None = None
     cn_node: int | None = None
 
@@ -93,16 +92,13 @@ def probe_chassis(
 
 
 def _enrich(transport: ChassisTransport, route, info: ModuleInfo) -> dict:
-    module_name = None
     program_name = None
     cn_node = None
     if is_plc(info):
-        module_name = transport.module_name(route)
         program_name = transport.program_name(route)
     elif is_controlnet_candidate(info):
         cn_node = transport.cn_node(route)
     return {
-        "module_name": module_name,
         "program_name": program_name,
         "cn_node": cn_node,
     }

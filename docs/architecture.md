@@ -234,8 +234,8 @@ irt scan --entry 10.0.0.10 --system "PlantA" --max-slots 8
   транспортно-нейтральные `ModuleInfo` / `ScanResult`.
 - `irt/scan/cip.py` — pycomm3: одна ENIP-сессия на систему, UCMM
   `Unconnected Send` с route path. Читает Identity (class 1), backplane
-  (class 0x66), ControlNet node (class 0xF0/0x84), Flex-модули (class 0x78),
-  имя модуля (class 0x64) и имя программы (class 0x37/0xC8/4).
+  (class 0x66), ControlNet node (class 0xF0/0x84), Flex-модули (class 0x78)
+  и имя программы ПЛК (class 0x64).
 - `irt/scan/tree.py` — рекурсивный обход: корневое шасси → слоты → узлы
   ControlNet 0..99 → backplane удалённых шасси → вложенный ControlNet.
 - `irt/db/apply.py` — превращение `ScanResult` в события: идентичность,
@@ -259,7 +259,7 @@ irt scan --entry 10.0.0.10 --system "PlantA" --max-slots 8
   удалённому адресу вместо своего реального слота;
 - `--max-slots` задаёт предел для неизвестного/виртуального backplane.
 
-Обогащение сохраняется в `device_state`: `module_name`, `program_name`,
+Обогащение сохраняется в `device_state`: `program_name` (class 0x64) и
 `cn_node` (схема v19). Ошибки обогащения не прерывают обход.
 
 Подробный разбор pcap и отличий от CIP_IRT — в

@@ -63,18 +63,10 @@ FLEX_MODULES = {
     "name": "flex_modules",
 }
 
-MODULE_NAME = {
+PROGRAM_NAME = {
     "service": Services.get_attributes_all,
     "class_code": 0x64,
     "instance": 0x01,
-    "name": "module_name",
-}
-
-PROGRAM_NAME = {
-    "service": Services.get_attribute_single,
-    "class_code": 0x37,
-    "instance": 0xC8,
-    "attribute": 0x04,
     "name": "program_name",
 }
 
@@ -242,14 +234,6 @@ class Pycomm3Transport(ChassisTransport):
                 break
             codes.append(int.from_bytes(pair, "little"))
         return tuple(codes)
-
-    def module_name(self, route: Route) -> str | None:
-        response = self._request(route, {**MODULE_NAME, "data_type": STRING})
-        if response is None:
-            response = self._request(route, MODULE_NAME)
-        if response is None:
-            return None
-        return _text(response.value)
 
     def program_name(self, route: Route) -> str | None:
         response = self._request(route, {**PROGRAM_NAME, "data_type": STRING})

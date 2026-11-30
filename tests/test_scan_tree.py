@@ -177,15 +177,14 @@ def test_enrichment_reads_plc_name_and_program():
             plc: _module("plc", product_type=14, product_code=95, name="1756-L74/B"),
         },
         backplanes={root: _backplane("chassis-root", 2, entry_slot=0)},
-        names={plc: "Main controller"},
-        programs={plc: "MainProgram"},
+        programs={plc: "P0024IB"},
     )
 
     result = scan_tree(transport, "10.0.0.1")
     attrs = _observations(result)["bp/1"].attrs
 
-    assert attrs["module_name"] == "Main controller"
-    assert attrs["program_name"] == "MainProgram"
+    assert attrs["program_name"] == "P0024IB"
+    assert "module_name" not in attrs
 
 
 def test_duplicate_serial_is_not_walked_twice():
@@ -242,8 +241,6 @@ def _load_p33_transport() -> FakeTransport:
         transport.cn_nodes[_route(item["route"])] = item["node"]
     for item in data["flex_modules"]:
         transport.flex[_route(item["route"])] = tuple(item["codes"])
-    for item in data["module_names"]:
-        transport.names[_route(item["route"])] = item["value"]
     for item in data["program_names"]:
         transport.programs[_route(item["route"])] = item["value"]
     return transport
@@ -266,9 +263,8 @@ def test_anonymized_p33jar_golden_topology():
     assert "bp/2/cnet/15/bp/0" in found
     assert "bp/2/cnet/16" in found
     assert "bp/2/cnet/16/bp/0" in found
-    assert found["bp/0"].attrs["module_name"] == "Main controller"
-    assert found["bp/0"].attrs["program_name"] == "MainProgram"
-    assert found["bp/2/cnet/14"].attrs["module_name"] == "Remote controller"
+    assert found["bp/0"].attrs["program_name"] == "P0024IB"
+    assert found["bp/2/cnet/14"].attrs["program_name"] == "RemoteProgram"
 
     chassis = {row.address for row in result.chassis}
     assert chassis == {"", "bp/2/cnet/1", "bp/2/cnet/14"}

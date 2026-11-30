@@ -38,9 +38,8 @@ Backplane / 2 -> Port 2 / 13          узел ControlNet 13
   ещё одного шасси и, реже, во вложенный ControlNet.
 - Таймауты: около 2.9 с для локальных путей и до 14.8 с для глубоких
   маршрутов; повторные запросы используются для устойчивости.
-- Обогащение: class `0x64` (имя модуля/программы), class `0x37/0xC8/4`
-  (имя файла программы), class `0xF0/0x84` (номер CN-узла), class `0xF4`
-  (порты).
+- Обогащение: class `0x64` (имя программы ПЛК), class `0xF0/0x84` (номер
+  CN-узла).
 
 ## CIP_IRT
 
@@ -66,7 +65,7 @@ Backplane / 2 -> Port 2 / 13          узел ControlNet 13
   при возврате ControlNet в уже пройденный backplane.
 - `irt/scan/tree.py` + `docs/architecture.md`: виртуальные backplane не
   создают asset шасси.
-- Обогащение: `module_name`, `program_name`, `cn_node` (схема v19).
+- Обогащение: `program_name` (class `0x64`) и `cn_node` (схема v19).
 - Тесты: `tests/test_scan_tree.py`, golden-фикстура
   `tests/data/p33jar_topology.json` с обезличенными серийниками.
 

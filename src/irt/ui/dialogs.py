@@ -266,8 +266,6 @@ class ChassisTestDialog(QDialog):
             slot = "—" if module.slot is None else str(module.slot)
             line = f"[{slot}] {module.info.product_name}  S/N {module.info.serial}"
             line += f"  {tr_('firmware')}: {module.info.major}.{module.info.minor}"
-            if module.module_name:
-                line += f"  {tr_('module_name')}: {module.module_name}"
             if module.program_name:
                 line += f"  {tr_('program_name')}: {module.program_name}"
             if module.cn_node is not None:

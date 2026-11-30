@@ -36,12 +36,8 @@
   "flex_modules": [
     {"route": [[1, 2], [2, 16]], "codes": [641, 401]}
   ],
-  "module_names": [
-    {"route": [[1, 0]], "value": "Main controller"},
-    {"route": [[1, 2], [2, 14]], "value": "Remote controller"}
-  ],
   "program_names": [
-    {"route": [[1, 0]], "value": "MainProgram"},
+    {"route": [[1, 0]], "value": "P0024IB"},
     {"route": [[1, 2], [2, 14]], "value": "RemoteProgram"}
   ]
 }

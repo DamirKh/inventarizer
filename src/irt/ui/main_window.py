@@ -793,14 +793,9 @@ class MainWindow(QMainWindow):
         else:
             lines.append(f"{tr(self.language, 'firmware')}: {row.get('firmware') or '—'}")
         lines.append(f"{tr(self.language, 'status')}: {row.get('device_status') or '—'}")
-        if row.get("module_name"):
-            lines.append(
-                f"{tr(self.language, 'module_name')}: {row['module_name']}"
-            )
-        if row.get("program_name"):
-            lines.append(
-                f"{tr(self.language, 'program_name')}: {row['program_name']}"
-            )
+        program = row.get("program_name") or row.get("module_name")
+        if program:
+            lines.append(f"{tr(self.language, 'program_name')}: {program}")
         if row.get("cn_node") is not None:
             lines.append(f"{tr(self.language, 'cn_node')}: {row['cn_node']}")
         room = row.get("room") or ""

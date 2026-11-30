@@ -375,9 +375,6 @@ class _TreeScanner:
             return {}
         attrs: dict[str, object] = {}
         if is_plc(info):
-            name = self.transport.module_name(route)
-            if name:
-                attrs["module_name"] = name
             program = self.transport.program_name(route)
             if program:
                 attrs["program_name"] = program
