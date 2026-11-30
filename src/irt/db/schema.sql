@@ -141,6 +141,9 @@ CREATE TABLE device_state (
     hw_rev     TEXT,
     status     TEXT,
     size       INTEGER,
+    module_name  TEXT,
+    program_name TEXT,
+    cn_node      INTEGER,
     source     TEXT NOT NULL CHECK (source IN ('scan', 'manual', 'l5x', 'legacy')),
     author     TEXT,
     scan_id    TEXT REFERENCES scan(scan_id),
@@ -314,6 +317,9 @@ CREATE TABLE proj_device_current (
     hw_rev     TEXT,
     status     TEXT,
     size       INTEGER,
+    module_name  TEXT,
+    program_name TEXT,
+    cn_node      INTEGER,
     valid_from INTEGER NOT NULL,
     hlc        TEXT NOT NULL,
     source     TEXT NOT NULL
@@ -353,7 +359,8 @@ SELECT device_id,
        hlc,
        valid_from,
        LEAD(valid_from) OVER (PARTITION BY device_id ORDER BY hlc) AS valid_to,
-       model, firmware, hw_rev, status, size, source, author, scan_id
+       model, firmware, hw_rev, status, size, module_name, program_name,
+       cn_node, source, author, scan_id
 FROM device_state;
 
 CREATE VIEW v_device_state_current AS

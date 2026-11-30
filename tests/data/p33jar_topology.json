@@ -1,0 +1,47 @@
+{
+  "name": "P33JAR anonymized RSLogix topology",
+  "identities": [
+    {"route": [], "vendor": 1, "product_type": 12, "product_code": 166, "major": 5, "minor": 29, "status": "6000", "serial": "a0000001", "product_name": "1756-EN2T/C"},
+    {"route": [[1, 0]], "vendor": 1, "product_type": 14, "product_code": 95, "major": 33, "minor": 11, "status": "6000", "serial": "a0000002", "product_name": "1756-L74/B LOGIX5574"},
+    {"route": [[1, 1]], "vendor": 1, "product_type": 112, "product_code": 2, "major": 1, "minor": 1, "status": "6000", "serial": "a0000003", "product_name": "1756-RM/B REDUNDANCY MODULE"},
+    {"route": [[1, 2]], "vendor": 1, "product_type": 12, "product_code": 22, "major": 5, "minor": 29, "status": "6000", "serial": "a0000004", "product_name": "1756-CN2R/B"},
+    {"route": [[1, 3]], "vendor": 1, "product_type": 12, "product_code": 166, "major": 5, "minor": 29, "status": "6000", "serial": "a0000005", "product_name": "1756-EN2T/C"},
+
+    {"route": [[1, 2], [2, 1]], "vendor": 1, "product_type": 12, "product_code": 22, "major": 5, "minor": 29, "status": "6000", "serial": "a0000011", "product_name": "1756-CN2R/B"},
+    {"route": [[1, 2], [2, 1], [1, 1]], "vendor": 1, "product_type": 7, "product_code": 6, "major": 2, "minor": 1, "status": "6000", "serial": "a0000012", "product_name": "1756-IB16I/A  DCIN  ISOL"},
+    {"route": [[1, 2], [2, 1], [1, 2]], "vendor": 1, "product_type": 12, "product_code": 22, "major": 5, "minor": 29, "status": "6000", "serial": "a0000013", "product_name": "1756-CN2R/B"},
+    {"route": [[1, 2], [2, 1], [1, 2], [2, 3]], "vendor": 1, "product_type": 7, "product_code": 6, "major": 2, "minor": 1, "status": "6000", "serial": "a0000014", "product_name": "1756-IB16I/A  DCIN  ISOL"},
+
+    {"route": [[1, 2], [2, 14]], "vendor": 1, "product_type": 14, "product_code": 95, "major": 33, "minor": 11, "status": "6000", "serial": "a0000015", "product_name": "1756-L74/B LOGIX5574"},
+    {"route": [[1, 2], [2, 14], [1, 1]], "vendor": 1, "product_type": 112, "product_code": 2, "major": 1, "minor": 1, "status": "6000", "serial": "a0000016", "product_name": "1756-RM/B REDUNDANCY MODULE"},
+    {"route": [[1, 2], [2, 14], [1, 2]], "vendor": 1, "product_type": 12, "product_code": 166, "major": 5, "minor": 29, "status": "6000", "serial": "a0000017", "product_name": "1756-EN2T/C"},
+
+    {"route": [[1, 2], [2, 15]], "vendor": 1, "product_type": 12, "product_code": 73, "major": 4, "minor": 10, "status": "6000", "serial": "a0000021", "product_name": "1784-PCIC 4.10.42"},
+    {"route": [[1, 2], [2, 15], [1, 0]], "vendor": 1, "product_type": 7, "product_code": 6, "major": 2, "minor": 1, "status": "6000", "serial": "a0000022", "product_name": "1756-IB16I/A  DCIN  ISOL"},
+
+    {"route": [[1, 2], [2, 16]], "vendor": 1, "product_type": 12, "product_code": 37, "major": 10, "minor": 3, "status": "6000", "serial": "a0000031", "product_name": "1794-ACNR15/D v10.03.001"},
+    {"route": [[1, 2], [2, 16], [1, 0]], "vendor": 1, "product_type": 7, "product_code": 6, "major": 2, "minor": 1, "status": "6000", "serial": "a0000032", "product_name": "1794-IB16"},
+    {"route": [[1, 2], [2, 16], [1, 1]], "vendor": 1, "product_type": 7, "product_code": 30, "major": 2, "minor": 1, "status": "6000", "serial": "a0000033", "product_name": "1794-OB16"}
+  ],
+  "backplanes": [
+    {"route": [], "serial": "b0000001", "size": 7, "mod_addr": 4, "major_rev": 1, "minor_rev": 1, "status": "00"},
+    {"route": [[1, 2], [2, 1]], "serial": "b0000002", "size": 10, "mod_addr": 0, "major_rev": 1, "minor_rev": 1, "status": "00"},
+    {"route": [[1, 2], [2, 14]], "serial": "b0000003", "size": 7, "mod_addr": 0, "major_rev": 1, "minor_rev": 1, "status": "00"}
+  ],
+  "cn_nodes": [
+    {"route": [[1, 2]], "node": 2},
+    {"route": [[1, 2], [2, 1]], "node": 1},
+    {"route": [[1, 2], [2, 1], [1, 2]], "node": 3}
+  ],
+  "flex_modules": [
+    {"route": [[1, 2], [2, 16]], "codes": [641, 401]}
+  ],
+  "module_names": [
+    {"route": [[1, 0]], "value": "Main controller"},
+    {"route": [[1, 2], [2, 14]], "value": "Remote controller"}
+  ],
+  "program_names": [
+    {"route": [[1, 0]], "value": "MainProgram"},
+    {"route": [[1, 2], [2, 14]], "value": "RemoteProgram"}
+  ]
+}

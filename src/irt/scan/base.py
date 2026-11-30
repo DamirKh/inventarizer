@@ -17,6 +17,21 @@ from irt.domain.models import ChassisRecord, Kind, ScanStatus
 
 ProgressFn = Callable[[str], None]
 
+#: A CIP route: ordered (port, link address) hops from the entry point.
+Route = tuple[tuple[int, int], ...]
+
+BACKPLANE_PORT = 1
+CNET_PORT = 2
+
+
+def route_text(route: Route) -> str:
+    """Encode a route for pycomm3 (``1/2/2/13/1/0``)."""
+    return "/".join(str(value) for hop in route for value in hop)
+
+
+def child_route(route: Route, port: int, link: int) -> Route:
+    return (*route, (port, link))
+
 
 @dataclass(frozen=True, slots=True)
 class ModuleInfo:
@@ -93,11 +108,21 @@ class CancelToken:
 
 
 class ChassisTransport(Protocol):
-    """Low-level CIP operations needed to walk a single chassis."""
+    """Low-level CIP operations needed to walk a tree from one entry point."""
 
-    def identity(self, path: str) -> ModuleInfo | None: ...
+    def identity(self, route: Route) -> ModuleInfo | None: ...
 
-    def backplane(self, path: str) -> BackplaneInfo | None: ...
+    def backplane(self, route: Route) -> BackplaneInfo | None: ...
+
+    def cn_node(self, route: Route) -> int | None: ...
+
+    def flex_modules(self, route: Route) -> tuple[int, ...] | None: ...
+
+    def module_name(self, route: Route) -> str | None: ...
+
+    def program_name(self, route: Route) -> str | None: ...
+
+    def close(self) -> None: ...
 
 
 class Scanner(Protocol):

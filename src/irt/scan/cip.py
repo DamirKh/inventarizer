@@ -1,20 +1,26 @@
-"""pycomm3 transport for a single chassis.
+"""pycomm3 transport for a whole CIP tree from one entry point.
 
-Only the two CIP requests needed to enumerate a backplane are implemented:
-the Identity Object (class 1) and the backplane object (class 0x66). ControlNet
-and nested chassis traversal will be added in a later milestone.
+Unlike the first scanner version, this transport keeps a single EtherNet/IP
+session per system and sends UCMM ``Unconnected Send`` requests with an
+explicit route path, the way RSLinx/RSLogix browse a network:
 
-pycomm3 is imported at module import time, so this module must only be imported
-by code that actually scans (see ``irt.__main__.cmd_scan``).
+    route ()                    entry point itself
+    route ((1, 3),)            backplane slot 3
+    route ((1, 2), (2, 13))    ControlNet node 13 behind slot 2
+    route ((1, 2), (2, 13), (1, 0))  slot 0 of that remote chassis
+
+pycomm3 is imported at module import time, so only the scan layer imports this
+module.
 """
 
 from __future__ import annotations
 
-import contextlib
 import logging
+import time
 
 from pycomm3 import (
     SHORT_STRING,
+    STRING,
     UDINT,
     UINT,
     USINT,
@@ -25,34 +31,60 @@ from pycomm3 import (
 )
 from pycomm3.exceptions import CommError, RequestError, ResponseError
 
-from irt.scan.base import BackplaneInfo, ChassisTransport, ModuleInfo
+from irt.scan.base import (
+    BackplaneInfo,
+    ChassisTransport,
+    ModuleInfo,
+    Route,
+    route_text,
+)
 
 log = logging.getLogger(__name__)
 
-# Identity Object, Get Attributes All. Unconnected send is tried first because
-# some old adapters reject connected explicit messaging.
 WHO = {
     "service": Services.get_attributes_all,
     "class_code": 0x01,
     "instance": 0x01,
-    "connected": False,
-    "unconnected_send": True,
-    "route_path": True,
     "name": "who",
 }
-WHO_CONNECTED = {**WHO, "connected": True, "unconnected_send": False}
 
 BACKPLANE = {
     "service": Services.get_attributes_all,
     "class_code": 0x66,
     "instance": 0x01,
     "attribute": 0x00,
-    "connected": False,
-    "unconnected_send": True,
-    "route_path": True,
     "name": "backplane",
 }
-BACKPLANE_CONNECTED = {**BACKPLANE, "connected": True, "unconnected_send": False}
+
+FLEX_MODULES = {
+    "service": Services.get_attributes_all,
+    "class_code": 0x78,
+    "instance": 0x01,
+    "name": "flex_modules",
+}
+
+MODULE_NAME = {
+    "service": Services.get_attributes_all,
+    "class_code": 0x64,
+    "instance": 0x01,
+    "name": "module_name",
+}
+
+PROGRAM_NAME = {
+    "service": Services.get_attribute_single,
+    "class_code": 0x37,
+    "instance": 0xC8,
+    "attribute": 0x04,
+    "name": "program_name",
+}
+
+CN_NODE = {
+    "service": Services.get_attribute_single,
+    "class_code": 0xF0,
+    "instance": 0x01,
+    "attribute": 0x84,
+    "name": "cn_node",
+}
 
 IDENTITY = Struct(
     UINT("vendor"),
@@ -83,16 +115,79 @@ BACKPLANE_IDENTITY = Struct(
 
 
 class Pycomm3Transport(ChassisTransport):
-    """CIP operations against real hardware, one driver per request."""
+    """One ENIP session, one route-based request at a time."""
 
-    def identity(self, path: str) -> ModuleInfo | None:
-        response = self._request(path, WHO, WHO_CONNECTED)
+    def __init__(
+        self,
+        entry_point: str,
+        *,
+        socket_timeout: float = 5.0,
+        retries: int = 2,
+    ) -> None:
+        self.entry_point = entry_point
+        self.socket_timeout = socket_timeout
+        self.retries = max(1, retries)
+        self._driver: CIPDriver | None = None
+
+    # -- session ------------------------------------------------------------
+    def _open(self) -> None:
+        if self._driver is not None:
+            return
+        driver = CIPDriver(self.entry_point, socket_timeout=self.socket_timeout)
+        if not driver.open():
+            raise CommError(f"cannot open {self.entry_point}")
+        self._driver = driver
+
+    def close(self) -> None:
+        driver, self._driver = self._driver, None
+        if driver is not None:
+            try:
+                driver.close()
+            except Exception:  # pragma: no cover - best effort on teardown
+                log.debug("cannot close %s", self.entry_point, exc_info=True)
+
+    def __enter__(self) -> Pycomm3Transport:
+        self._open()
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    # -- requests -----------------------------------------------------------
+    def _request(self, route: Route, request: dict):
+        last_error: Exception | None = None
+        for attempt in range(self.retries + 1):
+            try:
+                self._open()
+                assert self._driver is not None
+                path = route_text(route)
+                response = self._driver.generic_message(
+                    connected=False,
+                    unconnected_send=bool(path),
+                    route_path=path or False,
+                    **request,
+                )
+                if response is not None and not response.error:
+                    return response
+                return None
+            except (CommError, ResponseError, RequestError, OSError, ValueError) as exc:
+                last_error = exc
+                self.close()
+                if attempt < self.retries:
+                    time.sleep(0.05 * (attempt + 1))
+        if last_error is not None:
+            log.debug("request failed at %s", route_text(route), exc_info=last_error)
+        return None
+
+    # -- CIP objects --------------------------------------------------------
+    def identity(self, route: Route) -> ModuleInfo | None:
+        response = self._request(route, WHO)
         if response is None:
             return None
         try:
             data = IDENTITY.decode(response.value)
         except Exception:
-            log.debug("cannot decode identity at %s", path, exc_info=True)
+            log.debug("cannot decode identity at %s", route_text(route), exc_info=True)
             return None
         return ModuleInfo(
             vendor=data["vendor"],
@@ -105,14 +200,14 @@ class Pycomm3Transport(ChassisTransport):
             product_name=str(data["product_name"]),
         )
 
-    def backplane(self, path: str) -> BackplaneInfo | None:
-        response = self._request(path, BACKPLANE, BACKPLANE_CONNECTED)
+    def backplane(self, route: Route) -> BackplaneInfo | None:
+        response = self._request(route, BACKPLANE)
         if response is None:
             return None
         try:
             data = BACKPLANE_IDENTITY.decode(response.value)
         except Exception:
-            log.debug("cannot decode backplane at %s", path, exc_info=True)
+            log.debug("cannot decode backplane at %s", route_text(route), exc_info=True)
             return None
         size = data.get("size") or None
         return BackplaneInfo(
@@ -124,26 +219,64 @@ class Pycomm3Transport(ChassisTransport):
             status=bytes(data.get("bp_status", b"")).hex() or None,
         )
 
-    @staticmethod
-    def _request(path: str, *variants: dict):
-        driver = CIPDriver(path)
-        try:
-            driver.open()
-        except (CommError, OSError):
-            log.debug("cannot open %s", path, exc_info=True)
+    def cn_node(self, route: Route) -> int | None:
+        response = self._request(route, CN_NODE)
+        if response is None or response.value is None:
             return None
-        try:
-            for request in variants:
-                response = driver.generic_message(**request)
-                if response is not None and not response.error:
-                    return response
+        value = response.value
+        if isinstance(value, int):
+            return value
+        if isinstance(value, (bytes, bytearray)) and value:
+            return value[0]
+        return None
+
+    def flex_modules(self, route: Route) -> tuple[int, ...] | None:
+        response = self._request(route, FLEX_MODULES)
+        if response is None or not isinstance(response.value, (bytes, bytearray)):
             return None
-        except (CommError, ResponseError, RequestError, OSError, ValueError):
-            log.debug("request failed at %s", path, exc_info=True)
+        value = bytes(response.value)
+        codes: list[int] = []
+        for index in range(0, len(value) - 1, 2):
+            pair = value[index : index + 2]
+            if pair == b"\x00\x0f":
+                break
+            codes.append(int.from_bytes(pair, "little"))
+        return tuple(codes)
+
+    def module_name(self, route: Route) -> str | None:
+        response = self._request(route, {**MODULE_NAME, "data_type": STRING})
+        if response is None:
+            response = self._request(route, MODULE_NAME)
+        if response is None:
             return None
-        finally:
-            with contextlib.suppress(Exception):
-                driver.close()
+        return _text(response.value)
+
+    def program_name(self, route: Route) -> str | None:
+        response = self._request(route, {**PROGRAM_NAME, "data_type": STRING})
+        if response is None:
+            response = self._request(route, PROGRAM_NAME)
+        if response is None:
+            return None
+        return _text(response.value)
+
+
+def _text(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, (bytes, bytearray)):
+        raw = bytes(value)
+        # CIP strings often start with a one- or two-byte length.
+        if len(raw) >= 2 and raw[0] == len(raw) - 2:
+            raw = raw[2:]
+        elif len(raw) >= 1 and raw[0] == len(raw) - 1:
+            raw = raw[1:]
+        text = raw.decode("utf-8", errors="replace")
+    else:
+        text = str(value)
+    text = text.replace("\x00", "").strip()
+    return text or None
 
 
 __all__ = ["Pycomm3Transport"]

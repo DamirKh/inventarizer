@@ -38,8 +38,10 @@ WHERE o.rn = 1
 
 _DEVICE_CURRENT_SQL = """
 INSERT INTO proj_device_current
-    (device_id, model, firmware, hw_rev, status, size, valid_from, hlc, source)
-SELECT device_id, model, firmware, hw_rev, status, size, valid_from, hlc, source
+    (device_id, model, firmware, hw_rev, status, size,
+     module_name, program_name, cn_node, valid_from, hlc, source)
+SELECT device_id, model, firmware, hw_rev, status, size,
+       module_name, program_name, cn_node, valid_from, hlc, source
 FROM (
     SELECT ds.*,
            ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY hlc DESC) AS rn

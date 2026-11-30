@@ -352,7 +352,8 @@ def _append_chassis_state(
 
     current = conn.execute(
         """
-        SELECT hw_rev, status, size FROM device_state
+        SELECT hw_rev, status, size, module_name, program_name, cn_node
+        FROM device_state
         WHERE device_id = ?
           AND (? IS NULL OR hlc <= ?)
         ORDER BY hlc DESC
@@ -376,6 +377,9 @@ def _append_chassis_state(
             hw_rev=hw_rev,
             status=chassis.status,
             size=chassis.size,
+            module_name=current["module_name"] if current is not None else None,
+            program_name=current["program_name"] if current is not None else None,
+            cn_node=current["cn_node"] if current is not None else None,
             source=source,
             scan_id=scan_id,
         ),
@@ -577,7 +581,8 @@ def _append_state(
 
     current = conn.execute(
         """
-        SELECT model, firmware, status FROM device_state
+        SELECT model, firmware, status, module_name, program_name, cn_node
+        FROM device_state
         WHERE device_id = ?
           AND (? IS NULL OR hlc <= ?)
         ORDER BY hlc DESC
@@ -585,10 +590,28 @@ def _append_state(
         """,
         (device_id, cutoff, cutoff),
     ).fetchone()
+    has_module = "module_name" in draft.attrs
+    has_program = "program_name" in draft.attrs
+    has_cn = "cn_node" in draft.attrs
+    module_name = (
+        _text(draft.attrs.get("module_name")) if has_module else None
+    ) or (current["module_name"] if current is not None else None)
+    program_name = (
+        _text(draft.attrs.get("program_name")) if has_program else None
+    ) or (current["program_name"] if current is not None else None)
+    cn_node = (
+        _to_int(draft.attrs.get("cn_node")) if has_cn else None
+    )
+    if cn_node is None and current is not None:
+        cn_node = current["cn_node"]
+
     if current is not None and (
         current["model"] == model
         and current["firmware"] == firmware
         and current["status"] == status
+        and current["module_name"] == module_name
+        and current["program_name"] == program_name
+        and current["cn_node"] == cn_node
     ):
         return 0
 
@@ -601,6 +624,9 @@ def _append_state(
             model=model,
             firmware=firmware,
             status=status,
+            module_name=module_name,
+            program_name=program_name,
+            cn_node=cn_node,
             source=source,
             scan_id=scan_id,
         ),
@@ -667,3 +693,12 @@ def _text(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _to_int(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None

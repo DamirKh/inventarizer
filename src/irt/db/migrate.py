@@ -830,6 +830,36 @@ def _migration_v17(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migration_v18(conn: sqlite3.Connection) -> None:
+    """Store RSLinx-style enrichment: module name, program name, CN node."""
+    columns = {
+        "module_name": "TEXT",
+        "program_name": "TEXT",
+        "cn_node": "INTEGER",
+    }
+    for table in ("device_state", "proj_device_current"):
+        for name, sql_type in columns.items():
+            if not _has_column(conn, table, name):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+    conn.executescript(
+        """
+        DROP VIEW IF EXISTS v_device_state_current;
+        DROP VIEW IF EXISTS v_device_state_interval;
+        CREATE VIEW v_device_state_interval AS
+        SELECT device_id,
+               hlc,
+               valid_from,
+               LEAD(valid_from) OVER (PARTITION BY device_id ORDER BY hlc) AS valid_to,
+               model, firmware, hw_rev, status, size,
+               module_name, program_name, cn_node,
+               source, author, scan_id
+        FROM device_state;
+        CREATE VIEW v_device_state_current AS
+        SELECT * FROM v_device_state_interval WHERE valid_to IS NULL;
+        """
+    )
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
@@ -848,6 +878,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     15: _migration_v15,
     16: _migration_v16,
     17: _migration_v17,
+    18: _migration_v18,
 }
 
 

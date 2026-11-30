@@ -322,3 +322,42 @@ def test_emulated_chassis_is_excluded_from_assets(db, scan_env, clock):
 
     assert db.execute("SELECT COUNT(*) FROM device WHERE kind = 'chassis'").fetchone()[0] == 0
     assert db.execute("SELECT COUNT(*) FROM chassis_observation").fetchone()[0] == 0
+
+
+def test_enrichment_is_stored_and_preserved(db, scan_env, clock):
+    attrs = module("AA", name="1756-L74/B")
+    attrs["product_code"] = 0x5F
+    attrs.update(module_name="Main controller", program_name="MainProgram", cn_node=5)
+    apply(
+        db,
+        scan_env,
+        clock,
+        make_result([RawObservation(address="", kind="present", attrs=attrs)]),
+    )
+
+    state = db.execute(
+        "SELECT module_name, program_name, cn_node FROM proj_device_current"
+    ).fetchone()
+    assert state["module_name"] == "Main controller"
+    assert state["program_name"] == "MainProgram"
+    assert state["cn_node"] == 5
+
+    # A later scan without enrichment must not erase facts it did not observe.
+    apply(
+        db,
+        scan_env,
+        clock,
+        make_result(
+            [RawObservation(
+                address="",
+                kind="present",
+                attrs={**module("AA", name="1756-L74/B"), "product_code": 0x5F},
+            )]
+        ),
+    )
+    state = db.execute(
+        "SELECT module_name, program_name, cn_node FROM proj_device_current"
+    ).fetchone()
+    assert state["module_name"] == "Main controller"
+    assert state["program_name"] == "MainProgram"
+    assert state["cn_node"] == 5

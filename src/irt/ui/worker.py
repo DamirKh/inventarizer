@@ -22,11 +22,11 @@ from irt.db.projections import rebuild
 from irt.db.repo import ensure_station
 
 
-def make_transport():
+def make_transport(entry_point: str):
     """Import pycomm3 lazily so the GUI extras alone can still run tests."""
     from irt.scan.cip import Pycomm3Transport
 
-    return Pycomm3Transport()
+    return Pycomm3Transport(entry_point)
 
 
 class ScanWorker(QObject):
@@ -48,9 +48,7 @@ class ScanWorker(QObject):
     @pyqtSlot()
     def run(self) -> None:
         try:
-            from irt.scan.chassis import scan_chassis
-
-            transport = make_transport()
+            from irt.scan.tree import scan_tree
         except ImportError:
             self.failed.emit("pycomm3")
             return
@@ -85,7 +83,12 @@ class ScanWorker(QObject):
 
                 report(f"identify {entry}")
                 try:
-                    result = scan_chassis(
+                    transport = make_transport(entry)
+                except ImportError:
+                    self.failed.emit("pycomm3")
+                    return
+                try:
+                    result = scan_tree(
                         transport,
                         entry,
                         system_id=system_id,

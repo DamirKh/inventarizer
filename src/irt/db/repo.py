@@ -228,8 +228,8 @@ def append_device_state(conn: sqlite3.Connection, record: DeviceStateRecord) -> 
         """
         INSERT INTO device_state
             (device_id, hlc, valid_from, model, firmware, hw_rev, status, size,
-             source, author, scan_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             module_name, program_name, cn_node, source, author, scan_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             record.device_id,
@@ -240,6 +240,9 @@ def append_device_state(conn: sqlite3.Connection, record: DeviceStateRecord) -> 
             record.hw_rev,
             record.status,
             record.size,
+            record.module_name,
+            record.program_name,
+            record.cn_node,
             record.source,
             record.author,
             record.scan_id,

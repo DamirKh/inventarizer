@@ -69,6 +69,9 @@ class DeviceStateRecord:
     hw_rev: str | None = None
     status: str | None = None
     size: int | None = None
+    module_name: str | None = None
+    program_name: str | None = None
+    cn_node: int | None = None
     author: str | None = None
     scan_id: str | None = None
 

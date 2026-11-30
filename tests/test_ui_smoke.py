@@ -387,8 +387,8 @@ def test_scan_worker_scans_every_target_and_keeps_going(tmp_path, monkeypatch):
             stats={"entry_point": entry},
         )
 
-    monkeypatch.setattr("irt.scan.chassis.scan_chassis", fake_scan)
-    monkeypatch.setattr("irt.ui.worker.make_transport", lambda: object())
+    monkeypatch.setattr("irt.scan.tree.scan_tree", fake_scan)
+    monkeypatch.setattr("irt.ui.worker.make_transport", lambda entry: object())
 
     worker = ScanWorker(
         settings,

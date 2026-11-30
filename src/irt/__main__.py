@@ -223,7 +223,7 @@ def cmd_gui(_: argparse.Namespace) -> int:
     return run()
 
 
-def _scan_transport():
+def _scan_transport(entry_point: str):
     try:
         from irt.scan.cip import Pycomm3Transport
     except ImportError:  # pragma: no cover - depends on the installation
@@ -233,14 +233,14 @@ def _scan_transport():
             file=sys.stderr,
         )
         return None
-    return Pycomm3Transport()
+    return Pycomm3Transport(entry_point)
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
-    from irt.scan.chassis import scan_chassis
+    from irt.scan.tree import scan_tree
 
     settings = Settings.load()
-    transport = _scan_transport()
+    transport = _scan_transport(args.entry)
     if transport is None:
         return 1
 
@@ -248,7 +248,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print(message, file=sys.stderr)
 
     if args.dry_run:
-        result = scan_chassis(
+        result = scan_tree(
             transport,
             args.entry,
             system_id="dry-run",
@@ -297,7 +297,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
     )
     rebuild(conn)
 
-    result = scan_chassis(
+    result = scan_tree(
         transport,
         args.entry,
         system_id=system_id,
