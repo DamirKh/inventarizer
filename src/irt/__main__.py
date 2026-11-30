@@ -188,6 +188,9 @@ def cmd_migrate(args: argparse.Namespace) -> int:
         for warning in report.warnings:
             print(f"  ! {warning}")
 
+    from irt.db.migrate import backfill_chassis_assets
+
+    backfill_chassis_assets(conn)
     rebuild(conn)
     from irt.db.topology import detect_redundancy_switches
 

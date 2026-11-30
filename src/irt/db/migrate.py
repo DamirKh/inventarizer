@@ -241,7 +241,7 @@ def _backfill_chassis_assets(conn: sqlite3.Connection) -> None:
     from irt.domain.models import DeviceStateRecord, PlacementRecord
 
     rows = conn.execute(
-        "SELECT * FROM chassis_observation ORDER BY hlc, obs_id"
+        "SELECT * FROM chassis_observation WHERE device_id IS NULL ORDER BY hlc, obs_id"
     ).fetchall()
     if not rows:
         return
@@ -311,6 +311,13 @@ def _backfill_chassis_assets(conn: sqlite3.Connection) -> None:
                 ),
             )
             last_location[device_id] = node["node_id"]
+
+    _create_append_only_triggers(conn)
+
+
+def backfill_chassis_assets(conn: sqlite3.Connection) -> None:
+    """Public entry point for post-import chassis asset repair."""
+    _backfill_chassis_assets(conn)
 
 
 def _migration_v6(conn: sqlite3.Connection) -> None:

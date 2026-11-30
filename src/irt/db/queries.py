@@ -348,6 +348,14 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
         LEFT JOIN v_latest_expectation e
                ON e.system_id = ch.system_id AND e.address = ch.address
         WHERE ch.system_id = ?
+          AND (
+              ch.device_id IS NULL
+              OR ch.hlc = (
+                  SELECT MAX(x.hlc) FROM v_chassis_current x
+                  WHERE x.system_id = ch.system_id
+                    AND x.device_id = ch.device_id
+              )
+          )
         """,
         (system_id,),
     ).fetchall()
