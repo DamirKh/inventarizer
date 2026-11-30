@@ -1,0 +1,70 @@
+name: build-windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[gui,scan]" pyinstaller==6.11.1
+
+      - name: Build with PyInstaller
+        run: pyinstaller --noconfirm --clean packaging/windows/inventarizer.spec
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}" -replace '^v', ''
+          if ($ver -notmatch '^\d+\.\d+') {
+            $line = Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            if ($line) { $ver = $line.Matches[0].Groups[1].Value } else { $ver = '0.0.0' }
+          }
+          $parts = @($ver.Split('.'))
+          $fileParts = @()
+          for ($i = 0; $i -lt 4; $i++) {
+            if ($i -lt $parts.Count -and $parts[$i] -match '^\d+$') { $fileParts += $parts[$i] } else { $fileParts += '0' }
+          }
+          $verFile = $fileParts -join '.'
+          $iscc = @(
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe not found in known locations" }
+          & $iscc "/DMyAppVersion=$ver" "/DMyAppVerFile=$verFile" "packaging\windows\inventarizer.iss"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Inventarizer-installer
+          path: packaging/windows/Output/Inventarizer-*-setup.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: packaging/windows/Output/Inventarizer-*-setup.exe

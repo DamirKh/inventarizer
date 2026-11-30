@@ -65,6 +65,12 @@ uv run irt db init
 Без `scan`/`gui` ядро и тесты работают на чистом стандартном Python:
 pycomm3 и PyQt6 импортируются только в соответствующих слоях.
 
+## Windows
+
+Установщик собирается PyInstaller + Inno Setup на Windows и в GitHub Actions
+(`.github/workflows/build-windows.yml`). Подробности — в
+[BUILD.md](BUILD.md).
+
 ## Использование
 
 ```bash
