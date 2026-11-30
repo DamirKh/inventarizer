@@ -37,6 +37,7 @@ class ColumnFilterBar(QWidget):
         self.edits: list[QLineEdit] = []
         for _ in self.columns:
             edit = QLineEdit(self)
+            edit.setClearButtonEnabled(True)
             edit.textChanged.connect(self._on_changed)
             edit.show()
             self.edits.append(edit)

@@ -556,3 +556,33 @@ def test_tree_name_filter_does_not_touch_the_table(window):
 
     assert window.proxy.rowCount() == 4
     assert window.filter_bar.filters()["system"] == []
+
+
+def test_clicking_a_remote_chassis_adds_its_address(window):
+    from PyQt6.QtWidgets import QTreeWidgetItem
+
+    item = QTreeWidgetItem(["Шасси bp/1/cnet/2", ""])
+    item.setData(
+        0,
+        Qt.ItemDataRole.UserRole,
+        {
+            "kind": "node",
+            "system_id": "sys-1",
+            "node_id": "remote",
+            "node_kind": "segment",
+            "address": "bp/1/cnet/2",
+            "entity_type": "node",
+            "entity_id": "remote",
+        },
+    )
+    top = _system_item(window, "sys-1", window.tree_composition)
+    top.addChild(item)
+
+    window.tree_composition.itemClicked.emit(item, 0)
+
+    assert window.filter_bar.filters()["system"] == ["sys-1"]
+    assert window.filter_bar.filters()["address"] == ["bp/1/cnet/2"]
+
+
+def test_every_column_filter_has_a_clear_button(window):
+    assert all(edit.isClearButtonEnabled() for edit in window.filter_bar.edits)

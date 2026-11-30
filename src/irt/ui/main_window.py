@@ -715,7 +715,7 @@ class MainWindow(QMainWindow):
         if data.get("kind") == "system":
             self.filter_bar.add_token("system", item.text(0))
             return
-        if data.get("node_kind") != "chassis":
+        if data.get("node_kind") not in ("chassis", "segment"):
             return
         system_name = self._system_names.get(data.get("system_id"), "")
         if system_name:
