@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import time
 from collections.abc import Sequence
 
+from PyQt6.QtCore import QThread
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -20,6 +22,7 @@ from PyQt6.QtWidgets import (
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -27,6 +30,7 @@ from PyQt6.QtWidgets import (
 
 from irt.db.diff import DiffEntry
 from irt.ui.i18n import tr
+from irt.ui.worker import ChassisTestWorker
 
 
 class ScanDialog(QDialog):
@@ -104,18 +108,23 @@ class AddSystemDialog(QDialog):
     def __init__(self, language: str, parent=None) -> None:
         super().__init__(parent)
         self.language = language
+        self._test_thread: QThread | None = None
+        self._test_worker: ChassisTestWorker | None = None
         self.setWindowTitle(tr(language, "add_system"))
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(420)
 
         self.name_edit = QLineEdit()
         self.name_edit.setClearButtonEnabled(True)
         self.entry_edit = QLineEdit()
         self.entry_edit.setClearButtonEnabled(True)
         self.entry_edit.setPlaceholderText("10.0.0.10")
+        self.entry_hint = QLabel()
+        self.entry_hint.setStyleSheet("color: #b00020;")
 
         form = QFormLayout()
         form.addRow(tr(language, "system_name"), self.name_edit)
         form.addRow(tr(language, "entry_point"), self.entry_edit)
+        form.addRow("", self.entry_hint)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -124,22 +133,150 @@ class AddSystemDialog(QDialog):
         buttons.rejected.connect(self.reject)
         self.ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self.ok_button.setText(tr(language, "add"))
-        self.ok_button.setEnabled(False)
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
-            tr(language, "cancel")
+        self.cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        self.cancel_button.setText(tr(language, "cancel"))
+        self.test_button = buttons.addButton(
+            tr(language, "test"), QDialogButtonBox.ButtonRole.ActionRole
         )
-        self.name_edit.textChanged.connect(self._name_changed)
+        self.test_button.clicked.connect(self._start_test)
+        self.name_edit.textChanged.connect(self._validate)
+        self.entry_edit.textChanged.connect(self._validate)
         self.name_edit.setFocus()
+        self._validate()
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(buttons)
 
-    def _name_changed(self) -> None:
-        self.ok_button.setEnabled(bool(self.name_edit.text().strip()))
+    @staticmethod
+    def valid_ip(text: str) -> bool:
+        try:
+            ipaddress.IPv4Address(text.strip())
+        except ValueError:
+            return False
+        return True
+
+    def _validate(self) -> None:
+        name_ok = bool(self.name_edit.text().strip())
+        ip_ok = self.valid_ip(self.entry_edit.text())
+        self.ok_button.setEnabled(name_ok and ip_ok)
+        self.test_button.setEnabled(ip_ok)
+        show_hint = bool(self.entry_edit.text().strip()) and not ip_ok
+        self.entry_hint.setStyleSheet("color: #b00020;" if show_hint else "")
+        self.entry_hint.setText(tr(self.language, "invalid_ip") if show_hint else "")
+
+    def _start_test(self) -> None:
+        if self._test_thread is not None:
+            return
+        entry = self.entry_edit.text().strip()
+        if not self.valid_ip(entry):
+            QMessageBox.warning(
+                self, tr(self.language, "test"), tr(self.language, "invalid_ip")
+            )
+            return
+        self.test_button.setEnabled(False)
+        self.ok_button.setEnabled(False)
+        self.cancel_button.setEnabled(False)
+        self.entry_hint.setStyleSheet("")
+        self.entry_hint.setText(tr(self.language, "testing"))
+        self._test_thread = QThread(self)
+        self._test_worker = ChassisTestWorker(entry)
+        self._test_worker.moveToThread(self._test_thread)
+        self._test_thread.started.connect(self._test_worker.run)
+        self._test_worker.finished.connect(self._test_finished)
+        self._test_worker.failed.connect(self._test_failed)
+        self._test_worker.finished.connect(self._test_thread.quit)
+        self._test_worker.failed.connect(self._test_thread.quit)
+        self._test_thread.finished.connect(self._test_worker.deleteLater)
+        self._test_thread.finished.connect(self._test_thread_done)
+        self._test_thread.start()
+
+    def _test_finished(self, report) -> None:
+        self.entry_hint.setText("")
+        ChassisTestDialog(self.language, report, self).exec()
+
+    def _test_failed(self, message: str) -> None:
+        self.entry_hint.setText("")
+        if message == "pycomm3":
+            message = tr(self.language, "pycomm3_missing")
+        QMessageBox.critical(self, tr(self.language, "test_failed"), message)
+
+    def _test_thread_done(self) -> None:
+        thread = self._test_thread
+        self._test_thread = None
+        self._test_worker = None
+        if thread is not None:
+            thread.deleteLater()
+        self.cancel_button.setEnabled(True)
+        self._validate()
+
+    def closeEvent(self, event) -> None:
+        if self._test_thread is not None:
+            QMessageBox.information(
+                self, tr(self.language, "test"), tr(self.language, "testing")
+            )
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def values(self) -> tuple[str, str]:
         return self.name_edit.text().strip(), self.entry_edit.text().strip()
+
+
+class ChassisTestDialog(QDialog):
+    """Report of a read-only single-chassis probe."""
+
+    def __init__(self, language: str, report, parent=None) -> None:
+        super().__init__(parent)
+        self.language = language
+        self.setWindowTitle(tr(language, "test_result"))
+        self.resize(720, 420)
+
+        view = QTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText(self._format(report))
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText(
+            tr(language, "close")
+        )
+        layout = QVBoxLayout(self)
+        layout.addWidget(view)
+        layout.addWidget(buttons)
+
+    def _format(self, report) -> str:
+        tr_ = lambda key: tr(self.language, key)  # noqa: E731
+        if report.error:
+            return f"{tr_('entry_point')}: {report.entry_point}\n{report.error}"
+        chassis = tr_("chassis")
+        serial = report.serial or "—"
+        lines = [
+            f"{tr_('entry_point')}: {report.entry_point}",
+            f"{chassis}: S/N {serial} · {report.size or '?'} {tr_('slots')}",
+        ]
+        if report.major_rev is not None and report.minor_rev is not None:
+            lines.append(
+                f"{tr_('firmware')}: {report.major_rev}.{report.minor_rev}"
+            )
+        lines.append("")
+        if not report.modules:
+            lines.append(tr_("no_modules"))
+        for module in report.modules:
+            slot = "—" if module.slot is None else str(module.slot)
+            line = f"[{slot}] {module.info.product_name}  S/N {module.info.serial}"
+            line += f"  {tr_('firmware')}: {module.info.major}.{module.info.minor}"
+            if module.module_name:
+                line += f"  {tr_('module_name')}: {module.module_name}"
+            if module.program_name:
+                line += f"  {tr_('program_name')}: {module.program_name}"
+            if module.cn_node is not None:
+                line += f"  {tr_('cn_node')}: {module.cn_node}"
+            lines.append(line)
+        if report.empty_slots:
+            lines.append("")
+            lines.append(f"{tr_('empty')}: {report.empty_slots}")
+        return "\n".join(lines)
 
 
 class DiffDialog(QDialog):

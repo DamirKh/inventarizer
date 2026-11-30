@@ -929,7 +929,11 @@ class MainWindow(QMainWindow):
 
     def _create_system(self, name: str, entry_point: str) -> str | None:
         name = name.strip()
-        if not name or find_system_by_name(self.conn, name) is not None:
+        if (
+            not name
+            or not AddSystemDialog.valid_ip(entry_point)
+            or find_system_by_name(self.conn, name) is not None
+        ):
             return None
         now = int(time.time() * 1000)
         clock = self._clock()

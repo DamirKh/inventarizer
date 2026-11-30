@@ -624,13 +624,23 @@ def test_container_filter_does_not_match_a_longer_cnet_number(window):
     _ = window
 
 
-def test_add_system_dialog_requires_a_name(window):
+def test_add_system_dialog_requires_a_name_and_valid_ip(window):
     from irt.ui.dialogs import AddSystemDialog
 
     dialog = AddSystemDialog("ru")
     assert not dialog.ok_button.isEnabled()
+    assert not dialog.test_button.isEnabled()
+
     dialog.name_edit.setText("Plant C")
+    assert not dialog.ok_button.isEnabled()
+
+    dialog.entry_edit.setText("999.1.1.1")
+    assert not dialog.ok_button.isEnabled()
+    assert dialog.entry_hint.text()
+
+    dialog.entry_edit.setText("10.0.0.3")
     assert dialog.ok_button.isEnabled()
+    assert dialog.test_button.isEnabled()
     dialog.close()
 
 
@@ -643,3 +653,4 @@ def test_create_system_adds_and_selects_it(window):
     assert item.text(0) == "Plant C"
     assert item.text(1) == "10.0.0.3"
     assert window._create_system("Plant C", "10.0.0.3") is None
+    assert window._create_system("Plant D", "not-an-ip") is None

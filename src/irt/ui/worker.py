@@ -29,6 +29,35 @@ def make_transport(entry_point: str):
     return Pycomm3Transport(entry_point)
 
 
+class ChassisTestWorker(QObject):
+    """Read-only probe used by the Add System wizard."""
+
+    finished = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, entry_point: str) -> None:
+        super().__init__()
+        self._entry_point = entry_point
+
+    @pyqtSlot()
+    def run(self) -> None:
+        try:
+            from irt.scan.cip import Pycomm3Transport
+            from irt.scan.probe import probe_chassis
+        except ImportError:
+            self.failed.emit("pycomm3")
+            return
+        transport = None
+        try:
+            transport = Pycomm3Transport(self._entry_point)
+            self.finished.emit(probe_chassis(transport, self._entry_point))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        finally:
+            if transport is not None:
+                transport.close()
+
+
 class ScanWorker(QObject):
     progress = pyqtSignal(str)
     finished = pyqtSignal(dict)
