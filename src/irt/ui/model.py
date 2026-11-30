@@ -16,6 +16,7 @@ from PyQt6.QtCore import (
 from irt.ui.i18n import tr
 
 COLUMNS = (
+    "system",
     "address",
     "room",
     "rack",
@@ -45,8 +46,10 @@ class CompositionModel(QAbstractTableModel):
         self.beginResetModel()
         if exact:
             self._rows = [dict(row) for row in rows if row["address"] == prefix]
-        else:
+        elif prefix:
             self._rows = [dict(row) for row in rows if _matches_prefix(row["address"], prefix)]
+        else:
+            self._rows = [dict(row) for row in rows]
         self.endResetModel()
 
     def row_at(self, index: int) -> dict[str, Any] | None:
@@ -126,6 +129,7 @@ class SearchProxy(QSortFilterProxyModel):
     """Case-insensitive search over the visible composition fields."""
 
     _FIELDS = (
+        "system",
         "address",
         "room",
         "rack",

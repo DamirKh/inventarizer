@@ -7,6 +7,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QHeaderView
 
 from irt.config import Settings
@@ -154,7 +155,7 @@ def test_composition_view_keeps_the_same_system(window):
 
 def test_history_tab_shows_module_events(window):
     for row in range(window.proxy.rowCount()):
-        if window.proxy.data(window.proxy.index(row, 3)) == "Модуль":
+        if window.proxy.data(window.proxy.index(row, COLUMNS.index("kind"))) == "Модуль":
             window.table.selectRow(row)
             break
     else:  # pragma: no cover - fixture always has a module
@@ -164,14 +165,14 @@ def test_history_tab_shows_module_events(window):
 
 def _chassis_row(window) -> int:
     for row in range(window.proxy.rowCount()):
-        if window.proxy.data(window.proxy.index(row, 3)) == "Шасси":
+        if window.proxy.data(window.proxy.index(row, COLUMNS.index("kind"))) == "Шасси":
             return row
     raise AssertionError("chassis row not found")
 
 
 def test_root_chassis_address_falls_back_to_root(window):
     row = _chassis_row(window)
-    assert window.proxy.data(window.proxy.index(row, 0)) == "root"
+    assert window.proxy.data(window.proxy.index(row, COLUMNS.index("address"))) == "root"
 
 
 def test_chassis_name_is_stored_on_the_serial(window):
@@ -200,4 +201,215 @@ def test_chassis_name_is_stored_on_the_serial(window):
     window.refresh()
 
     row = _chassis_row(window)
-    assert window.proxy.data(window.proxy.index(row, 0)) == "A"
+    assert window.proxy.data(window.proxy.index(row, COLUMNS.index("address"))) == "A"
+
+
+def _add_system(window, name: str, entry_point: str, serial: str) -> str:
+    from irt.db.clock import load_clock
+    from irt.db.repo import ensure_system_named
+
+    clock = load_clock(window.conn, "sta-a")
+    system_id = ensure_system_named(
+        window.conn,
+        name,
+        entry_point=entry_point,
+        station_id="sta-a",
+        hlc=clock.now(),
+        created_at=1,
+    )
+    result = ScanResult(
+        system_id=system_id,
+        started_at=3,
+        finished_at=4,
+        observations=(
+            RawObservation(
+                address="",
+                kind="present",
+                attrs={
+                    "vendor": 1,
+                    "product_code": 29,
+                    "serial": serial,
+                    "major": 2,
+                    "minor": 1,
+                    "status": "00",
+                    "product_name": "1756-EN2T",
+                },
+            ),
+        ),
+        nodes=(RawNode(address="", kind="chassis"),),
+        chassis=(ChassisRecord(address="", serial=f"000{serial}", size=4),),
+        stats={"entry_point": entry_point},
+    )
+    apply_scan(
+        window.conn,
+        result,
+        station_id="sta-a",
+        system_id=system_id,
+        clock=clock,
+    )
+    window.refresh()
+    return system_id
+
+
+def _system_item(window, system_id: str):
+    for index in range(window.tree.topLevelItemCount()):
+        item = window.tree.topLevelItem(index)
+        data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+        if data.get("system_id") == system_id:
+            return item
+    raise AssertionError("system item not found")
+
+
+def test_system_items_have_checkboxes(window):
+    item = window.tree.topLevelItem(0)
+    assert item.flags() & Qt.ItemFlag.ItemIsUserCheckable
+    assert item.checkState(0) == Qt.CheckState.Checked
+
+
+def test_unchecking_a_system_hides_its_rows(window):
+    item = window.tree.topLevelItem(0)
+    item.setCheckState(0, Qt.CheckState.Unchecked)
+    assert window.model.rowCount() == 0
+    assert "sys-1" in window.settings.window["unchecked_systems"]
+
+    item.setCheckState(0, Qt.CheckState.Checked)
+    assert window.model.rowCount() == 2
+    assert "sys-1" not in window.settings.window["unchecked_systems"]
+
+
+def test_checked_systems_are_combined_in_the_table(window):
+    second = _add_system(window, "Plant B", "10.0.0.2", "BB")
+    assert window.model.rowCount() == 4
+    column = COLUMNS.index("system")
+    names = {
+        window.model.data(window.model.index(row, column))
+        for row in range(window.model.rowCount())
+    }
+    assert names == {"sys-1", "Plant B"}
+
+    _system_item(window, second).setCheckState(0, Qt.CheckState.Unchecked)
+    assert window.model.rowCount() == 2
+
+    targets, missing = window._scan_targets()
+    assert [target[0] for target in targets] == ["sys-1"]
+    assert missing == []
+
+    _system_item(window, second).setCheckState(0, Qt.CheckState.Checked)
+    targets, missing = window._scan_targets()
+    assert {target[0] for target in targets} == {"sys-1", second}
+    assert missing == []
+
+
+def test_check_all_toggle(window):
+    _add_system(window, "Plant B", "10.0.0.2", "BB")
+    assert window.model.rowCount() == 4
+
+    window.check_all.setChecked(False)
+    assert window.model.rowCount() == 0
+
+    window.check_all.setChecked(True)
+    assert window.model.rowCount() == 4
+
+
+def test_systems_without_an_entry_point_are_reported(window):
+    from irt.db.clock import load_clock
+    from irt.db.repo import ensure_system_named
+
+    clock = load_clock(window.conn, "sta-a")
+    ensure_system_named(
+        window.conn,
+        "No IP",
+        entry_point=None,
+        station_id="sta-a",
+        hlc=clock.now(),
+        created_at=1,
+    )
+    window.refresh()
+
+    targets, missing = window._scan_targets()
+    assert [target[0] for target in targets] == ["sys-1"]
+    assert missing == ["No IP"]
+
+
+def test_selecting_an_unchecked_system_brings_it_back(window):
+    second = _add_system(window, "Plant B", "10.0.0.2", "BB")
+    item = _system_item(window, second)
+    item.setCheckState(0, Qt.CheckState.Unchecked)
+    assert window.model.rowCount() == 2
+
+    window.tree.setCurrentItem(item)
+    assert item.checkState(0) == Qt.CheckState.Checked
+    assert window.model.rowCount() == 4
+
+
+def test_scan_dialog_lists_only_checked_systems(window):
+    from irt.ui.dialogs import ScanDialog
+
+    dialog = ScanDialog(
+        "ru",
+        [("sys-1", "Plant A", "10.0.0.1"), ("sys-2", "Plant B", "10.0.0.2")],
+        missing=["No IP"],
+    )
+    assert dialog.slots_spin.value() == 0
+    assert dialog.max_slots() is None
+    assert len(dialog.targets) == 2
+    dialog.close()
+
+
+def test_scan_worker_scans_every_target_and_keeps_going(tmp_path, monkeypatch):
+    from irt.db.repo import ensure_station, ensure_system
+    from irt.scan.base import ScanResult
+    from irt.ui.worker import ScanWorker
+
+    monkeypatch.setenv("IRT_DATA_DIR", str(tmp_path / "data"))
+    settings = Settings.load()
+    conn = connect(settings.db_path)
+    migrate(conn)
+    ensure_station(conn, "sta-a", "Station A", created_at=1, is_local=True)
+    ensure_system(conn, "sys-1", created_at=1, entry_point="10.0.0.1")
+    ensure_system(conn, "sys-2", created_at=1, entry_point="10.0.0.2")
+    conn.close()
+
+    calls: list[str] = []
+
+    def fake_scan(transport, entry, *, system_id, **kwargs):
+        calls.append(entry)
+        if entry == "10.0.0.2":
+            raise RuntimeError("boom")
+        kwargs["progress"]("ok")
+        return ScanResult(
+            system_id=system_id,
+            started_at=1,
+            finished_at=2,
+            status="ok",
+            stats={"entry_point": entry},
+        )
+
+    monkeypatch.setattr("irt.scan.chassis.scan_chassis", fake_scan)
+    monkeypatch.setattr("irt.scan.cip.Pycomm3Transport", lambda: object())
+
+    worker = ScanWorker(
+        settings,
+        [("sys-1", "One", "10.0.0.1"), ("sys-2", "Two", "10.0.0.2")],
+        None,
+    )
+    result: dict = {}
+    failed: list[str] = []
+    worker.finished.connect(result.update)
+    worker.failed.connect(failed.append)
+    worker.run()
+
+    assert calls == ["10.0.0.1", "10.0.0.2"]
+    assert failed == []
+    assert result["scanned"] == 1
+    assert result["requested"] == 2
+    assert result["failed"] == ["Two: boom"]
+
+
+def test_unchecked_systems_survive_refresh(window):
+    window.tree.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
+    window.refresh()
+
+    item = window.tree.topLevelItem(0)
+    assert item.checkState(0) == Qt.CheckState.Unchecked
+    assert window.model.rowCount() == 0

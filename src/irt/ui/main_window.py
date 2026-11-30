@@ -9,6 +9,7 @@ from collections import defaultdict
 from PyQt6.QtCore import Qt, QThread
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QHeaderView,
@@ -69,6 +70,10 @@ class MainWindow(QMainWindow):
         self._worker: ScanWorker | None = None
         self._system_id: str | None = None
         self._node_prefix = ""
+        self._systems: list = []
+        self._unchecked: set[str] = set()
+        self._rows_by_system: dict[str, list[dict]] = {}
+        self._syncing_checks = False
 
         self.model = CompositionModel(self.language)
         self.proxy = SearchProxy(self)
@@ -115,11 +120,21 @@ class MainWindow(QMainWindow):
             1 if self.settings.window.get("tree_mode") == "composition" else 0
         )
 
+        self.check_all = QCheckBox()
+        self.check_all.stateChanged.connect(self._check_all_changed)
+
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.addWidget(self.check_all)
+        left_layout.addWidget(self.tree_tabs, 1)
+
         self.table = QTableView()
         self.table.setModel(self.proxy)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSortingEnabled(True)
+        self.table.sortByColumn(-1, Qt.SortOrder.AscendingOrder)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setVisible(False)
         self.table.selectionModel().selectionChanged.connect(self._table_selection_changed)
@@ -170,7 +185,7 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(self.detail_tabs, 1)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self.tree_tabs)
+        splitter.addWidget(left)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 3)
@@ -184,6 +199,7 @@ class MainWindow(QMainWindow):
         tree.setColumnCount(2)
         tree.setUniformRowHeights(True)
         tree.itemSelectionChanged.connect(self._tree_selection_changed)
+        tree.itemChanged.connect(self._tree_item_changed)
         return tree
 
     def _active_tree(self) -> QTreeWidget:
@@ -221,6 +237,7 @@ class MainWindow(QMainWindow):
             tree.setHeaderLabels([tr_("node"), tr_("info")])
         self.tree_tabs.setTabText(0, tr_("structure"))
         self.tree_tabs.setTabText(1, tr_("composition"))
+        self._sync_all_check()
         self.detail_tabs.setTabText(0, tr_("card"))
         self.detail_tabs.setTabText(1, tr_("history"))
         self.history_table.setHorizontalHeaderLabels(
@@ -260,6 +277,13 @@ class MainWindow(QMainWindow):
         self._device_names = device_names(self.conn)
         self._comments = comments
         self._system_names = {summary.system_id: summary.name for summary in systems}
+        self._systems = systems
+        unchecked = set(self.settings.window.get("unchecked_systems") or ())
+        known = {summary.system_id for summary in systems}
+        self._unchecked = unchecked & known
+        if self._unchecked != unchecked:
+            self.settings.window["unchecked_systems"] = sorted(self._unchecked)
+            self.settings.save()
         self._nodes_by_system = {}
         self._locations_by_system = {}
         self._catalog_by_system = {}
@@ -283,38 +307,45 @@ class MainWindow(QMainWindow):
         for tree in (self.tree, self.tree_composition):
             tree.blockSignals(True)
             tree.clear()
+        self._rows_by_system = {}
         for summary in systems:
-            top = self._system_item(summary)
+            checked = summary.system_id not in self._unchecked
+            rows = display_composition(inventory(self.conn, summary.system_id))
+            self._rows_by_system[summary.system_id] = self._with_locations(
+                rows, summary.system_id
+            )
+            composition = {row["address"]: row for row in rows}
+
+            top = self._system_item(summary, checked)
             self.tree.addTopLevelItem(top)
-            composition = {
-                row["address"]: row
-                for row in display_composition(inventory(self.conn, summary.system_id))
-            }
             self._fill_children(top, summary.system_id, names, composition)
             top.setExpanded(True)
 
-            composition_top = self._system_item(summary)
+            composition_top = self._system_item(summary, checked)
             self.tree_composition.addTopLevelItem(composition_top)
             self._fill_composition(composition_top, summary.system_id, names)
             composition_top.setExpanded(True)
         for tree in (self.tree, self.tree_composition):
             tree.blockSignals(False)
 
-        self.status_label.setText(
-            f"{tr(self.language, 'systems')}: {len(systems)}   "
-            f"{tr(self.language, 'devices')}: {sum(item.devices for item in systems)}"
-        )
+        self._sync_all_check()
+        self._update_status()
 
         self._restore_selection(previous_system)
+        self._rebuild_location_filter()
         if self._active_tree().selectedItems():
             self._apply_selection(self._active_tree())
         else:
-            self._rebuild_location_filter()
             self._reload_table()
             self._update_detail()
 
-    def _system_item(self, summary) -> QTreeWidgetItem:
+    def _system_item(self, summary, checked: bool) -> QTreeWidgetItem:
         item = QTreeWidgetItem([summary.name, summary.entry_point or ""])
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        item.setCheckState(
+            0,
+            Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked,
+        )
         item.setData(
             0,
             Qt.ItemDataRole.UserRole,
@@ -438,10 +469,9 @@ class MainWindow(QMainWindow):
         )
 
     def _composition(self) -> list[dict]:
-        if self._system_id is None:
-            return []
-        rows = display_composition(inventory(self.conn, self._system_id))
-        rows = self._with_locations(rows, self._system_id)
+        rows: list[dict] = []
+        for system_id in self._checked_system_ids():
+            rows.extend(self._rows_by_system.get(system_id, ()))
         return self._filter_locations(rows)
 
     def _with_locations(self, rows: list[dict], system_id: str) -> list[dict]:
@@ -452,7 +482,9 @@ class MainWindow(QMainWindow):
             for item in self._catalog_by_system.get(system_id, ())
         }
         by_address = {node["address"]: node for node in nodes.values()}
+        system_name = self._system_names.get(system_id, "")
         for row in rows:
+            row["system"] = system_name
             node_id = row.get("node_id")
             if not node_id:
                 node = by_address.get(row.get("address"))
@@ -491,13 +523,26 @@ class MainWindow(QMainWindow):
         self.model.system_name = self._system_names.get(self._system_id or "", "")
         rows = self._scope_rows(self._composition(), self._current)
         self.model.set_rows(rows)
-        self.table.resizeColumnsToContents()
+        self._fit_columns(rows)
         header = self.table.horizontalHeader()
         for index in range(self.model.columnCount()):
             header.setSectionResizeMode(index, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(
             COLUMNS.index("model"), QHeaderView.ResizeMode.Stretch
         )
+
+    def _fit_columns(self, rows: list[dict]) -> None:
+        """Fit columns from a sample: resizing all 4000 rows is too slow."""
+        header = self.table.horizontalHeader()
+        metrics = self.table.fontMetrics()
+        sample = min(len(rows), 300)
+        for column in range(self.model.columnCount()):
+            title = self.model.headerData(column, Qt.Orientation.Horizontal) or ""
+            width = metrics.horizontalAdvance(str(title)) + 24
+            for row in range(sample):
+                value = self.model.data(self.model.index(row, column)) or ""
+                width = max(width, metrics.horizontalAdvance(str(value)) + 16)
+            header.resizeSection(column, min(width, 360))
 
     def _scope_rows(self, rows: list[dict], current: dict | None) -> list[dict]:
         current = current or {}
@@ -530,34 +575,145 @@ class MainWindow(QMainWindow):
                         scoped.append(row)
             return scoped
         return rows
-        self.table.resizeColumnsToContents()
-        header = self.table.horizontalHeader()
-        for index in range(self.model.columnCount()):
-            header.setSectionResizeMode(index, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(
-            COLUMNS.index("model"), QHeaderView.ResizeMode.Stretch
-        )
 
     def _restore_selection(self, system_id: str | None) -> None:
+        checked = set(self._checked_system_ids())
         for tree in (self.tree, self.tree_composition):
+            fallback = None
             target = None
             for index in range(tree.topLevelItemCount()):
                 item = tree.topLevelItem(index)
                 data = item.data(0, Qt.ItemDataRole.UserRole) or {}
-                if system_id and data.get("system_id") == system_id:
+                item_id = data.get("system_id")
+                if item_id in checked and fallback is None:
+                    fallback = item
+                if system_id and item_id == system_id and item_id in checked:
                     target = item
                     break
-                if target is None:
-                    target = item
+            if target is None:
+                target = fallback
+            if target is None and tree.topLevelItemCount():
+                target = tree.topLevelItem(0)
             if target is not None:
                 tree.blockSignals(True)
                 tree.setCurrentItem(target)
                 tree.blockSignals(False)
 
+    # -- checked systems ----------------------------------------------------
+    def _checked_system_ids(self) -> list[str]:
+        return [
+            summary.system_id
+            for summary in self._systems
+            if summary.system_id not in self._unchecked
+        ]
+
+    def _update_status(self) -> None:
+        checked = set(self._checked_system_ids())
+        devices = sum(
+            summary.devices
+            for summary in self._systems
+            if summary.system_id in checked
+        )
+        self.status_label.setText(
+            f"{tr(self.language, 'systems')}: {len(self._systems)} "
+            f"({tr(self.language, 'checked')} {len(checked)})   "
+            f"{tr(self.language, 'devices')}: {devices}"
+        )
+
+    def _sync_all_check(self) -> None:
+        total = len(self._systems)
+        checked = len(self._checked_system_ids())
+        self._syncing_checks = True
+        self.check_all.blockSignals(True)
+        self.check_all.setChecked(total > 0 and checked == total)
+        self.check_all.blockSignals(False)
+        self.check_all.setText(
+            f"{tr(self.language, 'all_systems')} ({checked}/{total})"
+        )
+        self._syncing_checks = False
+
+    def _check_all_changed(self, state) -> None:
+        if self._syncing_checks:
+            return
+        self._set_all_checked(
+            getattr(state, "value", state) == Qt.CheckState.Checked.value
+        )
+
+    def _set_all_checked(self, checked: bool) -> None:
+        if checked:
+            self._unchecked = set()
+        else:
+            self._unchecked = {summary.system_id for summary in self._systems}
+        self._save_unchecked()
+        self._sync_checkboxes()
+        self._rebuild_location_filter()
+        self._reload_table()
+        self._update_status()
+
+    def _set_system_checked(
+        self, system_id: str, checked: bool, *, reload: bool = True
+    ) -> None:
+        if checked:
+            self._unchecked.discard(system_id)
+        else:
+            self._unchecked.add(system_id)
+        self._save_unchecked()
+        self._sync_checkboxes()
+        if reload:
+            self._rebuild_location_filter()
+            self._reload_table()
+        self._update_status()
+
+    def _save_unchecked(self) -> None:
+        self.settings.window["unchecked_systems"] = sorted(self._unchecked)
+        self.settings.save()
+
+    def _sync_checkboxes(self) -> None:
+        self._syncing_checks = True
+        for tree in (self.tree, self.tree_composition):
+            tree.blockSignals(True)
+            for index in range(tree.topLevelItemCount()):
+                item = tree.topLevelItem(index)
+                data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+                if data.get("kind") != "system":
+                    continue
+                state = (
+                    Qt.CheckState.Unchecked
+                    if data.get("system_id") in self._unchecked
+                    else Qt.CheckState.Checked
+                )
+                item.setCheckState(0, state)
+            tree.blockSignals(False)
+        self._syncing_checks = False
+        self._sync_all_check()
+
+    def _tree_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        if column != 0 or self._syncing_checks:
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+        if data.get("kind") != "system":
+            return
+        system_id = data.get("system_id")
+        if not system_id:
+            return
+        self._set_system_checked(
+            system_id, item.checkState(0) == Qt.CheckState.Checked
+        )
+
     # -- selection ----------------------------------------------------------
     def _tree_selection_changed(self) -> None:
         tree = self.sender() if isinstance(self.sender(), QTreeWidget) else None
-        self._apply_selection(tree or self._active_tree())
+        target = tree or self._active_tree()
+        items = target.selectedItems()
+        if items:
+            data = items[0].data(0, Qt.ItemDataRole.UserRole) or {}
+            system_id = data.get("system_id")
+            if system_id and system_id in self._unchecked:
+                # Clicking a system that is filtered out brings it back into
+                # view; unchecking it again is a deliberate separate click.
+                self._set_system_checked(system_id, True, reload=False)
+        self._apply_selection(target)
+
 
     def _apply_selection(self, tree) -> None:
         items = tree.selectedItems() if tree is not None else []
@@ -742,13 +898,9 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def _rebuild_location_filter(self) -> None:
-        catalog = self._catalog_by_system.get(self._system_id or "", ())
         names = self._names
-        rooms = sorted(
-            (item for item in catalog if item["kind"] == "room"),
-            key=lambda item: names.get(item["node_id"], "").lower(),
-        )
-        racks = [item for item in catalog if item["kind"] == "rack"]
+        checked = self._checked_system_ids()
+        labelled = len(checked) > 1
         previous = self.location_combo.currentData() or ("all", None, None)
 
         self.location_combo.blockSignals(True)
@@ -756,24 +908,38 @@ class MainWindow(QMainWindow):
         self.location_combo.addItem(
             tr(self.language, "all_locations"), ("all", None, None)
         )
-        for room in rooms:
-            room_id = room["node_id"]
-            room_name = names.get(room_id) or tr(self.language, "room")
-            self.location_combo.addItem(room_name, ("room", room_id, None))
+        for system_id in checked:
+            catalog = self._catalog_by_system.get(system_id, ())
+            rooms = sorted(
+                (item for item in catalog if item["kind"] == "room"),
+                key=lambda item: names.get(item["node_id"], "").lower(),
+            )
+            racks = [item for item in catalog if item["kind"] == "rack"]
+            prefix = (
+                f"{self._system_names.get(system_id, '')}: " if labelled else ""
+            )
+            for room in rooms:
+                room_id = room["node_id"]
+                room_name = names.get(room_id) or tr(self.language, "room")
+                self.location_combo.addItem(
+                    f"{prefix}{room_name}", ("room", room_id, None)
+                )
+                for rack in racks:
+                    if rack["parent_id"] != room_id:
+                        continue
+                    rack_name = names.get(rack["node_id"]) or tr(self.language, "rack")
+                    self.location_combo.addItem(
+                        f"    {prefix}{rack_name}",
+                        ("rack", room_id, rack["node_id"]),
+                    )
             for rack in racks:
-                if rack["parent_id"] != room_id:
+                if any(room["node_id"] == rack["parent_id"] for room in rooms):
                     continue
                 rack_name = names.get(rack["node_id"]) or tr(self.language, "rack")
                 self.location_combo.addItem(
-                    f"    {rack_name}", ("rack", room_id, rack["node_id"])
+                    f"    {prefix}{rack_name}",
+                    ("rack", None, rack["node_id"]),
                 )
-        for rack in racks:
-            if any(room["node_id"] == rack["parent_id"] for room in rooms):
-                continue
-            rack_name = names.get(rack["node_id"]) or tr(self.language, "rack")
-            self.location_combo.addItem(
-                f"    {rack_name}", ("rack", None, rack["node_id"])
-            )
 
         for index in range(self.location_combo.count()):
             if self.location_combo.itemData(index) == previous:
@@ -908,31 +1074,34 @@ class MainWindow(QMainWindow):
     def start_scan(self) -> None:
         if self._thread is not None:
             return
-        current = self._current or {}
-        summary = next(
-            (item for item in list_systems(self.conn) if item.system_id == self._system_id),
-            None,
-        )
+        if not self._checked_system_ids():
+            QMessageBox.information(
+                self,
+                tr(self.language, "scan_title"),
+                tr(self.language, "no_checked_systems"),
+            )
+            return
+
+        targets, missing = self._scan_targets()
+        if not targets:
+            QMessageBox.warning(
+                self,
+                tr(self.language, "scan_title"),
+                tr(self.language, "no_entry_points"),
+            )
+            return
+
         dialog = ScanDialog(
-            self.language,
-            system_name=summary.name if summary else "",
-            entry_point=summary.entry_point if summary else "",
-            parent=self,
+            self.language, targets, missing=missing, parent=self
         )
         if dialog.exec() != ScanDialog.DialogCode.Accepted:
             return
-        system_name, entry, max_slots = dialog.values()
-        if not system_name or not entry:
-            QMessageBox.warning(
-                self, tr(self.language, "error"), tr(self.language, "entry_point")
-            )
-            return
-        _ = current
+        max_slots = dialog.max_slots()
 
         self.action_scan.setEnabled(False)
         self.status_label.setText(tr(self.language, "scan_running"))
         self._thread = QThread(self)
-        self._worker = ScanWorker(self.settings, system_name, entry, max_slots)
+        self._worker = ScanWorker(self.settings, targets, max_slots)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self.status_label.setText)
@@ -944,6 +1113,20 @@ class MainWindow(QMainWindow):
         self._thread.finished.connect(self._clear_thread)
         self._thread.start()
 
+    def _scan_targets(self) -> tuple[list[tuple[str, str, str]], list[str]]:
+        checked = set(self._checked_system_ids())
+        targets: list[tuple[str, str, str]] = []
+        missing: list[str] = []
+        for summary in self._systems:
+            if summary.system_id not in checked:
+                continue
+            entry = (summary.entry_point or "").strip()
+            if entry:
+                targets.append((summary.system_id, summary.name, entry))
+            else:
+                missing.append(summary.name)
+        return targets, missing
+
     def _clear_thread(self) -> None:
         thread = self._thread
         self._thread = None
@@ -953,13 +1136,25 @@ class MainWindow(QMainWindow):
         self.action_scan.setEnabled(True)
 
     def _scan_finished(self, summary: dict) -> None:
-        self.status_label.setText(
-            f"{tr(self.language, 'scan_done')}: {summary.get('status')} "
-            f"({summary.get('observations')} obs)"
-        )
-        self._system_id = summary.get("system_id") or self._system_id
+        systems = summary.get("systems") or []
+        if len(systems) == 1:
+            self._system_id = systems[0].get("system_id") or self._system_id
         self._node_prefix = ""
         self.refresh()
+        scanned = summary.get("scanned", len(systems))
+        requested = summary.get("requested", scanned)
+        self.status_label.setText(
+            f"{tr(self.language, 'scan_done')}: "
+            f"{tr(self.language, 'scan_systems_done')} {scanned}/{requested} "
+            f"({summary.get('observations', 0)} obs)"
+        )
+        failed = summary.get("failed") or []
+        if failed:
+            QMessageBox.warning(
+                self,
+                tr(self.language, "scan_failed_systems"),
+                "\n".join(failed),
+            )
 
     def _scan_failed(self, message: str) -> None:
         self.status_label.setText(tr(self.language, "status_ready"))

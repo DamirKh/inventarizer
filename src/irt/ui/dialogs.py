@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Sequence
 
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -12,7 +13,7 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
-    QLineEdit,
+    QLabel,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -28,28 +29,47 @@ from irt.ui.i18n import tr
 
 
 class ScanDialog(QDialog):
+    """Confirm a scan of the systems checked in the tree.
+
+    Only the maximum slot count is configurable: every system keeps its own
+    entry point, which is shown read-only so the user sees what will be
+    contacted.
+    """
+
     def __init__(
         self,
         language: str,
+        targets: Sequence[tuple[str, str, str]],
         *,
-        system_name: str = "",
-        entry_point: str = "",
+        missing: Sequence[str] = (),
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.language = language
+        self.targets = list(targets)
         self.setWindowTitle(tr(language, "scan_title"))
-        self.setMinimumWidth(360)
+        self.setMinimumWidth(460)
 
-        self.system_edit = QLineEdit(system_name)
-        self.entry_edit = QLineEdit(entry_point)
+        table = QTableWidget(len(self.targets), 2)
+        table.setHorizontalHeaderLabels(
+            [tr(language, "system"), tr(language, "entry_point")]
+        )
+        table.verticalHeader().setVisible(False)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        for row, (_, name, entry) in enumerate(self.targets):
+            table.setItem(row, 0, QTableWidgetItem(name))
+            table.setItem(row, 1, QTableWidgetItem(entry))
+        table.resizeColumnsToContents()
+        table.horizontalHeader().setStretchLastSection(True)
+        table.setMinimumHeight(160)
+        table.setMaximumHeight(320)
+
         self.slots_spin = QSpinBox()
         self.slots_spin.setRange(0, 254)
         self.slots_spin.setSpecialValueText("auto")
 
         form = QFormLayout()
-        form.addRow(tr(language, "system_name"), self.system_edit)
-        form.addRow(tr(language, "entry_point"), self.entry_edit)
         form.addRow(tr(language, "max_slots"), self.slots_spin)
 
         buttons = QDialogButtonBox(
@@ -59,14 +79,22 @@ class ScanDialog(QDialog):
         buttons.rejected.connect(self.reject)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr(language, "start"))
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr(language, "cancel"))
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.targets))
 
         layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(tr(language, "scan_systems")))
+        layout.addWidget(table)
+        if missing:
+            note = QLabel(
+                f"{tr(language, 'scan_missing')}: " + ", ".join(missing)
+            )
+            note.setWordWrap(True)
+            layout.addWidget(note)
         layout.addLayout(form)
         layout.addWidget(buttons)
 
-    def values(self) -> tuple[str, str, int | None]:
-        slots = self.slots_spin.value() or None
-        return self.system_edit.text().strip(), self.entry_edit.text().strip(), slots
+    def max_slots(self) -> int | None:
+        return self.slots_spin.value() or None
 
 
 class DiffDialog(QDialog):

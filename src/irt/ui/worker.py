@@ -2,6 +2,9 @@
 
 SQLite connections cannot be shared between threads, so the worker opens its
 own connection and reports a plain dictionary back to the GUI thread.
+
+One run scans a list of systems sequentially: each system keeps its own entry
+point, scan header and delta, while a single HLC orders all of them.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from irt.db.clock import load_clock, save_clock
 from irt.db.connect import connect
 from irt.db.migrate import migrate
 from irt.db.projections import rebuild
-from irt.db.repo import ensure_station, ensure_system_named
+from irt.db.repo import ensure_station
 
 
 class ScanWorker(QObject):
@@ -27,14 +30,12 @@ class ScanWorker(QObject):
     def __init__(
         self,
         settings: Settings,
-        system_name: str,
-        entry_point: str,
+        targets: list[tuple[str, str, str]],
         max_slots: int | None,
     ) -> None:
         super().__init__()
         self._settings = settings
-        self._system_name = system_name
-        self._entry_point = entry_point
+        self._targets = targets
         self._max_slots = max_slots
 
     @pyqtSlot()
@@ -60,44 +61,69 @@ class ScanWorker(QObject):
             )
             rebuild(conn)
             clock = load_clock(conn, self._settings.station_id)
-            system_id = ensure_system_named(
-                conn,
-                self._system_name,
-                entry_point=self._entry_point,
-                station_id=self._settings.station_id,
-                hlc=clock.now(),
-                created_at=now,
-                author=self._settings.station_name,
-            )
-            rebuild(conn)
+            transport = Pycomm3Transport()
 
-            result = scan_chassis(
-                Pycomm3Transport(),
-                self._entry_point,
-                system_id=system_id,
-                max_slots=self._max_slots,
-                progress=self.progress.emit,
-            )
-            summary = apply_scan(
-                conn,
-                result,
-                station_id=self._settings.station_id,
-                system_id=system_id,
-                clock=clock,
-                author=self._settings.station_name,
-            )
-            save_clock(conn, clock)
+            results: list[dict] = []
+            failed: list[str] = []
+            total_observations = 0
+            total = len(self._targets)
+
+            for index, (system_id, system_name, entry) in enumerate(
+                self._targets, start=1
+            ):
+                prefix = f"[{index}/{total}] {system_name}: "
+
+                def report(message: str, prefix: str = prefix) -> None:
+                    self.progress.emit(prefix + message)
+
+                report(f"identify {entry}")
+                try:
+                    result = scan_chassis(
+                        transport,
+                        entry,
+                        system_id=system_id,
+                        max_slots=self._max_slots,
+                        progress=report,
+                    )
+                    summary = apply_scan(
+                        conn,
+                        result,
+                        station_id=self._settings.station_id,
+                        system_id=system_id,
+                        clock=clock,
+                        author=self._settings.station_name,
+                    )
+                except Exception as exc:  # one bad system must not stop the rest
+                    failed.append(f"{system_name}: {exc}")
+                    continue
+                finally:
+                    # Even a failed system may have consumed HLC ticks.
+                    save_clock(conn, clock)
+
+                total_observations += summary.observations
+                results.append(
+                    {
+                        "system_id": system_id,
+                        "system_name": system_name,
+                        "status": result.status,
+                        "observations": summary.observations,
+                        "unchanged": summary.unchanged,
+                        "devices": summary.devices_created,
+                        "state": summary.state_changes,
+                        "placement": summary.placement_changes,
+                        "conflicts": summary.conflicts,
+                    }
+                )
+                if result.status == "failed":
+                    failed.append(f"{system_name}: no response")
+
             self.finished.emit(
                 {
-                    "system_id": system_id,
-                    "system_name": self._system_name,
-                    "status": result.status,
-                    "observations": summary.observations,
-                    "unchanged": summary.unchanged,
-                    "devices": summary.devices_created,
-                    "state": summary.state_changes,
-                    "placement": summary.placement_changes,
-                    "conflicts": summary.conflicts,
+                    "systems": results,
+                    "failed": failed,
+                    "observations": total_observations,
+                    "scanned": len(results),
+                    "requested": total,
                 }
             )
         except Exception as exc:
