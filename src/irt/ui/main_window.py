@@ -50,10 +50,10 @@ from irt.db.queries import (
     set_declared_value,
     system_nodes,
 )
-from irt.db.repo import set_node_location
+from irt.db.repo import ensure_system_named, find_system_by_name, set_node_location
 from irt.db.topology import redundancy_events
 from irt.ui.busy import busy
-from irt.ui.dialogs import DiffDialog, ScanDialog
+from irt.ui.dialogs import AddSystemDialog, DiffDialog, ScanDialog
 from irt.ui.filters import ColumnFilterBar
 from irt.ui.i18n import LANGUAGES, tr
 from irt.ui.model import COLUMNS, ColumnFilterProxy, CompositionModel, chassis_container
@@ -92,6 +92,7 @@ class MainWindow(QMainWindow):
         self.addToolBar(self.toolbar)
 
         self.action_refresh = self.toolbar.addAction("", self.refresh)
+        self.action_add_system = self.toolbar.addAction("", self.add_system)
         self.action_scan = self.toolbar.addAction("", self.start_scan)
         self.action_diff = self.toolbar.addAction("", self.show_diff)
         self.toolbar.addSeparator()
@@ -244,6 +245,7 @@ class MainWindow(QMainWindow):
         tr_ = lambda key: tr(self.language, key)  # noqa: E731
         self.setWindowTitle(tr_("app_title"))
         self.action_refresh.setText(tr_("refresh"))
+        self.action_add_system.setText(tr_("add_system"))
         self.action_scan.setText(tr_("scan"))
         self.action_diff.setText(tr_("diff"))
         self.action_locations.setText(tr_("locations"))
@@ -914,6 +916,36 @@ class MainWindow(QMainWindow):
         from irt.db.clock import load_clock
 
         return load_clock(self.conn, self.settings.station_id)
+
+    def add_system(self) -> None:
+        dialog = AddSystemDialog(self.language, self)
+        if dialog.exec() != AddSystemDialog.DialogCode.Accepted:
+            return
+        name, entry = dialog.values()
+        if self._create_system(name, entry) is None:
+            QMessageBox.warning(
+                self, tr(self.language, "add_system"), tr(self.language, "system_exists")
+            )
+
+    def _create_system(self, name: str, entry_point: str) -> str | None:
+        name = name.strip()
+        if not name or find_system_by_name(self.conn, name) is not None:
+            return None
+        now = int(time.time() * 1000)
+        clock = self._clock()
+        system_id = ensure_system_named(
+            self.conn,
+            name,
+            entry_point=entry_point.strip() or None,
+            station_id=self.settings.station_id,
+            hlc=clock.now(),
+            created_at=now,
+            author=self.settings.station_name,
+        )
+        self._system_id = system_id
+        self.system_filter.clear()
+        self.refresh()
+        return system_id
 
     def manage_locations(self) -> None:
         if not self._system_id:

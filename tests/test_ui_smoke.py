@@ -28,6 +28,9 @@ def window(tmp_path):
     conn = connect(settings.db_path)
     migrate(conn)
     ensure_station(conn, "sta-a", "Station A", created_at=1, is_local=True)
+    ensure_station(
+        conn, settings.station_id, settings.station_name, created_at=1, is_local=True
+    )
     ensure_system(conn, "sys-1", created_at=1, entry_point="10.0.0.1")
     result = ScanResult(
         system_id="sys-1",
@@ -619,3 +622,24 @@ def test_container_filter_does_not_match_a_longer_cnet_number(window):
     ]
     assert addresses == ["bp/2/cnet/1/bp", "bp/2/cnet/1/bp/0"]
     _ = window
+
+
+def test_add_system_dialog_requires_a_name(window):
+    from irt.ui.dialogs import AddSystemDialog
+
+    dialog = AddSystemDialog("ru")
+    assert not dialog.ok_button.isEnabled()
+    dialog.name_edit.setText("Plant C")
+    assert dialog.ok_button.isEnabled()
+    dialog.close()
+
+
+def test_create_system_adds_and_selects_it(window):
+    system_id = window._create_system("Plant C", "10.0.0.3")
+
+    assert system_id is not None
+    assert window._system_id == system_id
+    item = _system_item(window, system_id)
+    assert item.text(0) == "Plant C"
+    assert item.text(1) == "10.0.0.3"
+    assert window._create_system("Plant C", "10.0.0.3") is None

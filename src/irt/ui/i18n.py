@@ -6,6 +6,9 @@ STRINGS: dict[str, dict[str, str]] = {
     "ru": {
         "app_title": "Инвентаризатор",
         "refresh": "Обновить",
+        "add_system": "Добавить систему",
+        "add": "Добавить",
+        "system_exists": "Система с таким именем уже есть",
         "scan": "Сканировать",
         "diff": "Сравнить сканы",
         "search": "Поиск: серийник, модель, адрес",
@@ -117,6 +120,9 @@ STRINGS: dict[str, dict[str, str]] = {
     "en": {
         "app_title": "Inventarizer",
         "refresh": "Refresh",
+        "add_system": "Add system",
+        "add": "Add",
+        "system_exists": "A system with this name already exists",
         "scan": "Scan",
         "diff": "Compare scans",
         "search": "Search: serial, model, address",

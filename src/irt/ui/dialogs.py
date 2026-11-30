@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -95,6 +96,50 @@ class ScanDialog(QDialog):
 
     def max_slots(self) -> int | None:
         return self.slots_spin.value() or None
+
+
+class AddSystemDialog(QDialog):
+    """Create a new system name and entry point."""
+
+    def __init__(self, language: str, parent=None) -> None:
+        super().__init__(parent)
+        self.language = language
+        self.setWindowTitle(tr(language, "add_system"))
+        self.setMinimumWidth(380)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setClearButtonEnabled(True)
+        self.entry_edit = QLineEdit()
+        self.entry_edit.setClearButtonEnabled(True)
+        self.entry_edit.setPlaceholderText("10.0.0.10")
+
+        form = QFormLayout()
+        form.addRow(tr(language, "system_name"), self.name_edit)
+        form.addRow(tr(language, "entry_point"), self.entry_edit)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.ok_button.setText(tr(language, "add"))
+        self.ok_button.setEnabled(False)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
+            tr(language, "cancel")
+        )
+        self.name_edit.textChanged.connect(self._name_changed)
+        self.name_edit.setFocus()
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+
+    def _name_changed(self) -> None:
+        self.ok_button.setEnabled(bool(self.name_edit.text().strip()))
+
+    def values(self) -> tuple[str, str]:
+        return self.name_edit.text().strip(), self.entry_edit.text().strip()
 
 
 class DiffDialog(QDialog):
