@@ -123,10 +123,18 @@ class MainWindow(QMainWindow):
         self.check_all = QCheckBox()
         self.check_all.stateChanged.connect(self._check_all_changed)
 
+        self.system_filter = QLineEdit()
+        self.system_filter.setClearButtonEnabled(True)
+        self.system_filter.textChanged.connect(self._system_filter_changed)
+
+        filters = QHBoxLayout()
+        filters.addWidget(self.check_all)
+        filters.addWidget(self.system_filter, 1)
+
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.addWidget(self.check_all)
+        left_layout.addLayout(filters)
         left_layout.addWidget(self.tree_tabs, 1)
 
         self.table = QTableView()
@@ -213,12 +221,14 @@ class MainWindow(QMainWindow):
         target = None
         for index in range(tree.topLevelItemCount()):
             item = tree.topLevelItem(index)
+            if item.isHidden():
+                continue
             data = item.data(0, Qt.ItemDataRole.UserRole) or {}
             if self._system_id and data.get("system_id") == self._system_id:
                 target = item
                 break
-        if target is None and tree.topLevelItemCount():
-            target = tree.topLevelItem(0)
+        if target is None:
+            target = self._first_visible_item(tree)
         if target is not None:
             tree.setCurrentItem(target)
         self._apply_selection(tree)
@@ -233,6 +243,7 @@ class MainWindow(QMainWindow):
         self.action_locations.setText(tr_("locations"))
         self.btn_save_location.setText(tr_("save_location"))
         self.search.setPlaceholderText(tr_("search"))
+        self.system_filter.setPlaceholderText(tr_("system_filter"))
         for tree in (self.tree, self.tree_composition):
             tree.setHeaderLabels([tr_("node"), tr_("info")])
         self.tree_tabs.setTabText(0, tr_("structure"))
@@ -332,6 +343,7 @@ class MainWindow(QMainWindow):
         self._update_status()
 
         self._restore_selection(previous_system)
+        self._apply_system_filter(apply_selection=False)
         self._rebuild_location_filter()
         if self._active_tree().selectedItems():
             self._apply_selection(self._active_tree())
@@ -631,6 +643,40 @@ class MainWindow(QMainWindow):
             f"{tr(self.language, 'all_systems')} ({checked}/{total})"
         )
         self._syncing_checks = False
+
+    def _system_filter_changed(self) -> None:
+        self._apply_system_filter()
+
+    def _apply_system_filter(self, *, apply_selection: bool = True) -> None:
+        needle = self.system_filter.text().strip().casefold()
+        for tree in (self.tree, self.tree_composition):
+            tree.blockSignals(True)
+            for index in range(tree.topLevelItemCount()):
+                item = tree.topLevelItem(index)
+                item.setHidden(
+                    bool(needle) and needle not in item.text(0).casefold()
+                )
+            tree.blockSignals(False)
+
+        tree = self._active_tree()
+        current = tree.currentItem()
+        if current is not None and not current.isHidden():
+            return
+        fallback = self._first_visible_item(tree)
+        if fallback is None:
+            return
+        tree.blockSignals(True)
+        tree.setCurrentItem(fallback)
+        tree.blockSignals(False)
+        if apply_selection:
+            self._apply_selection(tree)
+
+    def _first_visible_item(self, tree) -> QTreeWidgetItem | None:
+        for index in range(tree.topLevelItemCount()):
+            item = tree.topLevelItem(index)
+            if not item.isHidden():
+                return item
+        return None
 
     def _check_all_changed(self, state) -> None:
         if self._syncing_checks:

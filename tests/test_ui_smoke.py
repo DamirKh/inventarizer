@@ -251,9 +251,10 @@ def _add_system(window, name: str, entry_point: str, serial: str) -> str:
     return system_id
 
 
-def _system_item(window, system_id: str):
-    for index in range(window.tree.topLevelItemCount()):
-        item = window.tree.topLevelItem(index)
+def _system_item(window, system_id: str, tree=None):
+    tree = tree or window.tree
+    for index in range(tree.topLevelItemCount()):
+        item = tree.topLevelItem(index)
         data = item.data(0, Qt.ItemDataRole.UserRole) or {}
         if data.get("system_id") == system_id:
             return item
@@ -413,3 +414,44 @@ def test_unchecked_systems_survive_refresh(window):
     item = window.tree.topLevelItem(0)
     assert item.checkState(0) == Qt.CheckState.Unchecked
     assert window.model.rowCount() == 0
+
+
+def test_system_filter_hides_non_matching_systems(window):
+    second = _add_system(window, "Plant B", "10.0.0.2", "BB")
+    first_item = _system_item(window, "sys-1")
+    second_item = _system_item(window, second)
+    window.tree.setCurrentItem(first_item)
+
+    window.system_filter.setText("PLANT B")
+    assert first_item.isHidden()
+    assert not second_item.isHidden()
+    assert window.tree.currentItem() is second_item
+    assert _system_item(window, "sys-1", window.tree_composition).isHidden()
+    assert not _system_item(window, second, window.tree_composition).isHidden()
+
+    # The filter only navigates; checkboxes and their rows are unchanged.
+    assert first_item.checkState(0) == Qt.CheckState.Checked
+    assert window.model.rowCount() == 4
+
+    window.system_filter.clear()
+    assert not first_item.isHidden()
+    assert not _system_item(window, "sys-1", window.tree_composition).isHidden()
+
+
+def test_system_filter_without_matches_hides_everything(window):
+    window.system_filter.setText("no-such-system")
+    for index in range(window.tree.topLevelItemCount()):
+        assert window.tree.topLevelItem(index).isHidden()
+
+    window.system_filter.clear()
+    assert not window.tree.topLevelItem(0).isHidden()
+
+
+def test_system_filter_survives_refresh(window):
+    second = _add_system(window, "Plant B", "10.0.0.2", "BB")
+    window.system_filter.setText("plant b")
+    window.refresh()
+
+    assert _system_item(window, "sys-1").isHidden()
+    assert not _system_item(window, second).isHidden()
+    assert window.tree.currentItem() is _system_item(window, second)
