@@ -23,7 +23,7 @@ from irt.db.clock import load_clock, save_clock
 from irt.db.connect import connect
 from irt.db.migrate import migrate, schema_version
 from irt.db.projections import rebuild
-from irt.db.repo import ensure_station, ensure_system_named
+from irt.db.repo import ensure_station, ensure_system_named, find_system_by_name
 from irt.domain.hlc import HLC
 
 COUNTED_TABLES = (
@@ -112,12 +112,27 @@ def cmd_migrate(args: argparse.Namespace) -> int:
 
     source = Path(args.source).expanduser()
     snapshots = discover_snapshots(source, include_prev=args.with_history)
-    if not snapshots:
-        print(f"no .data snapshots found in {args.source}", file=sys.stderr)
-        return 1
-
     config_dir = source if source.is_dir() else source.parent
     entry_points = load_main_config(config_dir / "main_prog.cfg")
+    systems_only = bool(getattr(args, "systems_only", False))
+
+    if systems_only:
+        names = set(entry_points)
+        names.update(
+            path.stem.split(".", 1)[0]
+            for path in snapshots
+            if path.name != "global.data"
+        )
+        if not names:
+            print(f"no system settings found in {args.source}", file=sys.stderr)
+            return 1
+        if args.dry_run:
+            for name in sorted(names):
+                print(f"{name}: {entry_points.get(name) or ''}")
+            return 0
+    elif not snapshots:
+        print(f"no .data snapshots found in {args.source}", file=sys.stderr)
+        return 1
 
     if args.dry_run:
         for path in snapshots:
@@ -145,6 +160,28 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     station_id = f"legacy-{settings.station_id}"
     ensure_station(conn, station_id, "legacy CIP_IRT", created_at=now)
     rebuild(conn)
+
+    if systems_only:
+        systems_clock = HLC(settings.station_id)
+        created = skipped = 0
+        for name in sorted(names):
+            if find_system_by_name(conn, name) is not None:
+                skipped += 1
+                continue
+            ensure_system_named(
+                conn,
+                name,
+                entry_point=entry_points.get(name),
+                station_id=station_id,
+                hlc=systems_clock.now(),
+                created_at=now,
+                author=settings.station_name,
+            )
+            created += 1
+        rebuild(conn)
+        print(f"systems: created={created} skipped={skipped} (settings only)")
+        conn.close()
+        return 0
 
     scan_clock = HLC(station_id)
     naming_clock = HLC(settings.station_id)
@@ -367,6 +404,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--with-history",
         action="store_true",
         help="also import every snapshot from prev/ (chronological)",
+    )
+    cip_irt.add_argument(
+        "--systems-only",
+        action="store_true",
+        help="import only system names and entry points, no scans or devices",
     )
     cip_irt.add_argument("--dry-run", action="store_true", help="parse and report only")
     cip_irt.add_argument("--path", help="database path override")

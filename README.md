@@ -85,6 +85,7 @@ irt scan --entry IP --dry-run            # только показать, что
 irt migrate cip-irt PATH                 # импорт старого CIP_IRT (файл или каталог)
 irt migrate cip-irt PATH --dry-run       # разобрать и показать, без записи
 irt migrate cip-irt PATH --with-history  # вместе со всеми снимками из prev/
+irt migrate cip-irt PATH --systems-only  # только имена систем и IP, без истории
 
 irt gui                                  # окно приложения
 ```
