@@ -386,7 +386,7 @@ def test_scan_worker_scans_every_target_and_keeps_going(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr("irt.scan.chassis.scan_chassis", fake_scan)
-    monkeypatch.setattr("irt.scan.cip.Pycomm3Transport", lambda: object())
+    monkeypatch.setattr("irt.ui.worker.make_transport", lambda: object())
 
     worker = ScanWorker(
         settings,
