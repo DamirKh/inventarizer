@@ -126,7 +126,7 @@ def test_scan_walks_root_and_remote_chassis():
     assert nodes["bp/2/cnet/1"] == "segment"
 
 
-def test_virtual_backplane_probes_all_slots_and_is_not_a_chassis():
+def test_virtual_backplane_records_only_responding_modules():
     root = ()
     pcic = ((1, 1),)
     transport = FakeTransport(
@@ -142,8 +142,8 @@ def test_virtual_backplane_probes_all_slots_and_is_not_a_chassis():
     found = _observations(result)
 
     assert "bp/1/bp/0" in found
-    assert "bp/1/bp/3" in found
-    assert found["bp/1/bp/2"].kind == "no_response"
+    assert "bp/1/bp/2" not in found
+    assert "bp/1/bp/3" not in found
     assert "bp/1" not in {row.address for row in result.chassis}
     assert result.stats["virtual_backplanes"] == 1
 

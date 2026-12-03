@@ -65,6 +65,9 @@ Backplane / 2 -> Port 2 / 13          узел ControlNet 13
   при возврате ControlNet в уже пройденный backplane.
 - `irt/scan/tree.py` + `docs/architecture.md`: виртуальные backplane не
   создают asset шасси.
+- У виртуальных backplane (1784-PCIC, 2711P-RN15S) нет физических слотов:
+  записываются только ответившие модули, `no_response` для пустых слотов не
+  создаётся. Старые такие наблюдения скрываются в таблице и дереве.
 - Обогащение: `program_name` (class `0x64`) и `cn_node` (схема v19).
 - Входной адаптер удалённого шасси сохраняет свой слот (`mod_addr` из CIP
   class `0x66`) в `attrs.slot`: адрес узла ControlNet не содержит физической

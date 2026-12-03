@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from collections import defaultdict
@@ -58,6 +59,7 @@ from irt.db.queries import (
 )
 from irt.db.repo import ensure_system_named, find_system_by_name, set_node_location
 from irt.db.topology import redundancy_events
+from irt.domain.hardware import is_virtual_backplane
 from irt.domain.ids import new_id
 from irt.ui.busy import busy
 from irt.ui.dialogs import AddSystemDialog, DiffDialog, ScanDialog
@@ -506,10 +508,23 @@ class MainWindow(QMainWindow):
                 continue
             by_parent[node["parent_id"]].append(node)
 
+        virtual = {
+            row.get("address") or ""
+            for row in composition.values()
+            if self._is_virtual_adapter(row)
+        }
+
         def add(parent: QTreeWidgetItem, parent_id: str | None, depth: int) -> None:
             if depth > 8:
                 return
             for node in sorted(by_parent.get(parent_id, []), key=lambda item: item["address"]):
+                if (
+                    node["kind"] == "slot"
+                    and self._slot_parent(node["address"]) in virtual
+                ):
+                    row = composition.get(node["address"])
+                    if row is None or row.get("observed_kind") != "present":
+                        continue
                 label = self._node_label(node, names)
                 info = self._node_info(node, composition)
                 item = QTreeWidgetItem([label, info])
@@ -530,6 +545,23 @@ class MainWindow(QMainWindow):
                 add(item, node["node_id"], depth + 1)
 
         add(parent_item, None, 0)
+
+    def _is_virtual_adapter(self, row: dict) -> bool:
+        try:
+            attrs = json.loads(row.get("attrs_json") or "{}")
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(attrs, dict):
+            return False
+        return is_virtual_backplane(
+            attrs.get("product_code"), attrs.get("product_name")
+        )
+
+    def _slot_parent(self, address: str) -> str | None:
+        parts = address.split("/")
+        if len(parts) >= 2 and parts[-2] == "bp" and parts[-1].isdigit():
+            return "/".join(parts[:-2])
+        return None
 
     def _node_label(self, node: sqlite3.Row, names: dict) -> str:
         if node["kind"] in ("chassis", "segment"):

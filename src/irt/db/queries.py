@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from irt.db.projections import rebuild
 from irt.db.repo import append_declared
+from irt.domain.hardware import is_virtual_backplane
 from irt.domain.hlc import HLC
 from irt.domain.ids import new_id
 from irt.domain.models import DeclaredRecord
@@ -409,6 +410,10 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
         """,
         (system_id,),
     ).fetchall()
+    by_address = {row["address"]: row for row in modules}
+    modules = [
+        row for row in modules if not _is_absent_virtual_slot(row, by_address)
+    ]
     chassis = conn.execute(
         """
         SELECT ch.address,
@@ -487,6 +492,31 @@ def _declared_text(row: dict, json_key: str, plain_key: str) -> str:
     if row.get(json_key) is not None:
         return _json_text(row.get(json_key))
     return str(row.get(plain_key) or "")
+
+
+def _slot_parent_address(address: str) -> str | None:
+    parts = address.split("/")
+    if len(parts) >= 2 and parts[-2] == "bp" and parts[-1].isdigit():
+        return "/".join(parts[:-2])
+    return None
+
+
+def _is_absent_virtual_slot(row, by_address: dict) -> bool:
+    """Hide empty/no-response slots of a virtual backplane.
+
+    PCIC/RN15S adapters have no physical slots.  An unanswered probe there
+    means the module does not exist, not that a real module is missing.
+    """
+    if row["observed_kind"] == "present":
+        return False
+    parent = _slot_parent_address(row["address"])
+    if parent is None:
+        return False
+    parent_row = by_address.get(parent)
+    if parent_row is None:
+        return False
+    attrs = _load_attrs(parent_row["attrs_json"])
+    return is_virtual_backplane(attrs.get("product_code"), attrs.get("product_name"))
 
 
 def display_composition(rows) -> list[dict]:

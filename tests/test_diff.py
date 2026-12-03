@@ -6,7 +6,12 @@ import pytest
 
 from irt.db.apply import apply_scan
 from irt.db.diff import diff_last_scans
-from irt.db.queries import list_systems, node_names, set_declared_value
+from irt.db.queries import (
+    inventory,
+    list_systems,
+    node_names,
+    set_declared_value,
+)
 from irt.db.repo import ensure_node, ensure_station, ensure_system
 from irt.domain.models import ChassisRecord
 from irt.scan.base import RawNode, RawObservation, ScanResult
@@ -285,6 +290,29 @@ def test_display_composition_prefers_the_scanned_slot():
         if row["kind"] == "module" and row["address"] == "bp/2/cnet/12"
     )
     assert adapter["slot"] == 3
+
+
+def test_inventory_hides_absent_slots_of_a_virtual_backplane(db, env, clock):
+    adapter = {**module("PCIC", name="1784-PCIC 4.10.42"), "product_code": 73}
+    run_scan(
+        db,
+        env,
+        clock,
+        [
+            RawObservation(address="", kind="present", attrs=module("AA")),
+            RawObservation(address="bp/1", kind="present", attrs=adapter),
+            RawObservation(address="bp/1/bp/0", kind="present", attrs=module("BB")),
+            RawObservation(address="bp/1/bp/1", kind="no_response"),
+            RawObservation(address="bp/1/bp/2", kind="no_response"),
+        ],
+    )
+
+    rows = inventory(db, env.system)
+    addresses = {row["address"] for row in rows}
+    assert "bp/1/bp/0" in addresses
+    assert "bp/1" in addresses
+    assert "bp/1/bp/1" not in addresses
+    assert "bp/1/bp/2" not in addresses
 
 
 def test_chassis_changes_appear_in_the_diff(db, env, clock):
