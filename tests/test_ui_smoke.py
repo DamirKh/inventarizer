@@ -88,6 +88,19 @@ def test_language_switch_reloads_the_model(window):
     assert window.model.rowCount() == 2
 
 
+def test_language_selector_is_right_aligned_in_the_toolbar(window):
+    window.resize(1000, 700)
+    window.show()
+    QApplication.processEvents()
+
+    combo = window.lang_combo
+    toolbar = window.toolbar
+    right_gap = toolbar.width() - (combo.x() + combo.width())
+
+    assert combo.x() > 0
+    assert 0 <= right_gap <= 4
+
+
 def test_search_filters_rows(window):
     window.filter_bar.edits[COLUMNS.index("model")].setText("1756-EN2T")
     assert window.proxy.rowCount() == 1

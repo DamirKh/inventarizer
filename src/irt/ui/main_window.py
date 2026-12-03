@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTableView,
     QTableWidget,
@@ -106,6 +107,12 @@ class MainWindow(QMainWindow):
         self.toolbar.addSeparator()
         self.action_locations = self.toolbar.addAction("", self.manage_locations)
         self.toolbar.addSeparator()
+
+        spacer = QWidget()
+        spacer.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self.toolbar.addWidget(spacer)
 
         self.lang_combo = QComboBox()
         for code, label in LANGUAGES.items():
