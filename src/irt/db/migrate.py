@@ -940,6 +940,95 @@ def _migration_v19(conn: sqlite3.Connection) -> None:
     rebuild(conn)
 
 
+def _migration_v20(conn: sqlite3.Connection) -> None:
+    """Move chassis names back to the logical chassis node.
+
+    A chassis name identifies a position in the plant structure (system and
+    CIP address), not the physical backplane serial: replacing a chassis must
+    keep its name.  Redundant chassis are an exception and keep their name on
+    the confirmed device, but the node copy is still useful as a fallback and
+    for ordinary chassis.
+    """
+    from irt.db.projections import rebuild
+    from irt.domain.hlc import MAX_COUNTER, decode, encode
+
+    names = conn.execute(
+        """
+        SELECT d.entity_id AS device_id, d.value_json, d.hlc, d.station_id,
+               d.author
+        FROM proj_declared_latest d
+        JOIN device dv ON dv.device_id = d.entity_id
+        WHERE d.entity_type = 'device' AND d.field = 'name'
+          AND dv.kind = 'chassis'
+        """
+    ).fetchall()
+    for name in names:
+        positions = conn.execute(
+            """
+            SELECT system_id, address FROM v_chassis_current
+            WHERE device_id = ?
+            """,
+            (name["device_id"],),
+        ).fetchall()
+        if not positions:
+            last = conn.execute(
+                """
+                SELECT system_id, address FROM chassis_observation
+                WHERE device_id = ?
+                ORDER BY hlc DESC, observed_at DESC
+                LIMIT 1
+                """,
+                (name["device_id"],),
+            ).fetchone()
+            positions = [last] if last is not None else []
+        for position in positions:
+            node = conn.execute(
+                """
+                SELECT node_id FROM node
+                WHERE system_id = ? AND address = ?
+                  AND kind IN ('chassis', 'segment')
+                """,
+                (position["system_id"], position["address"]),
+            ).fetchone()
+            if node is None:
+                continue
+            existing = conn.execute(
+                """
+                SELECT hlc, value_json FROM proj_declared_latest
+                WHERE entity_type = 'node' AND entity_id = ? AND field = 'name'
+                """,
+                (node["node_id"],),
+            ).fetchone()
+            if existing is not None:
+                if existing["value_json"] == name["value_json"]:
+                    continue
+                if existing["hlc"] > name["hlc"]:
+                    continue
+            physical, counter = decode(name["hlc"])
+            if counter >= MAX_COUNTER:
+                hlc = encode(physical + 1, 0)
+            else:
+                hlc = encode(physical, counter + 1)
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO declared
+                    (dec_id, entity_type, entity_id, field, value_json, hlc,
+                     station_id, author, created_at)
+                VALUES (?, 'node', ?, 'name', ?, ?, ?, ?, 0)
+                """,
+                (
+                    f"migrated-name-node-{node['node_id']}",
+                    node["node_id"],
+                    name["value_json"],
+                    hlc,
+                    name["station_id"],
+                    name["author"],
+                ),
+            )
+
+    rebuild(conn)
+
+
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     1: _migration_v1,
     2: _migration_v2,
@@ -960,6 +1049,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     17: _migration_v17,
     18: _migration_v18,
     19: _migration_v19,
+    20: _migration_v20,
 }
 
 

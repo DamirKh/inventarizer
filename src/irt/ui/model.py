@@ -13,13 +13,15 @@ from PyQt6.QtCore import (
     Qt,
 )
 
+from irt.ui.filters import EMPTY_FILTER, NOT_EMPTY_FILTER
 from irt.ui.i18n import tr
 
 COLUMNS = (
     "system",
-    "address",
-    "name",
+    "chassis",
     "slot",
+    "name",
+    "address",
     "room",
     "rack",
     "kind",
@@ -176,6 +178,10 @@ class ColumnFilterProxy(QSortFilterProxyModel):
         name = COLUMNS[column]
         index = model.index(source_row, column, source_parent)
         display = str(model.data(index, Qt.ItemDataRole.DisplayRole) or "")
+        if token == EMPTY_FILTER:
+            return not display.strip()
+        if token == NOT_EMPTY_FILTER:
+            return bool(display.strip())
         if name == "address":
             raw = str(row.get("address") or "")
             folded = raw.casefold()

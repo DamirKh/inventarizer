@@ -14,6 +14,9 @@ from PyQt6.QtWidgets import QLineEdit, QTableView, QToolButton, QWidget
 
 from irt.ui.i18n import tr
 
+EMPTY_FILTER = "∅"
+NOT_EMPTY_FILTER = "!∅"
+
 
 def parse_filter(text: str) -> list[str]:
     """Split a column filter into values; an empty text has no values."""
@@ -111,6 +114,14 @@ class ColumnFilterBar(QWidget):
             edit.clear()
         self._suppressed = False
         self.changed.emit()
+
+    def set_filter(self, column: str, text: str) -> None:
+        index = self.columns.index(column)
+        self.edits[index].setText(text)
+
+    def clear_filter(self, column: str) -> None:
+        index = self.columns.index(column)
+        self.edits[index].clear()
 
     def set_language(self, language: str) -> None:
         self.language = language

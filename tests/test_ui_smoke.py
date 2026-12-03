@@ -18,6 +18,7 @@ from irt.db.migrate import migrate
 from irt.db.repo import ensure_station, ensure_system
 from irt.domain.models import ChassisRecord
 from irt.scan.base import RawNode, RawObservation, ScanResult
+from irt.ui.filters import EMPTY_FILTER, NOT_EMPTY_FILTER
 from irt.ui.main_window import MainWindow
 from irt.ui.model import COLUMNS
 
@@ -99,7 +100,7 @@ def _row_index(window, kind: str) -> int:
 def test_chassis_name_has_its_own_column(window):
     chassis_index = _row_index(window, "chassis")
     chassis = window.model.row_at(chassis_index)
-    window._set_declared("device", chassis["device_id"], "name", "RCH2_P0024")
+    window._set_declared("node", chassis["node_id"], "name", "RCH2_P0024")
 
     chassis_index = _row_index(window, "chassis")
     model = window.model
@@ -114,7 +115,7 @@ def test_chassis_name_has_its_own_column(window):
 def test_chassis_name_is_not_matched_by_the_address_filter(window):
     chassis_index = _row_index(window, "chassis")
     chassis = window.model.row_at(chassis_index)
-    window._set_declared("device", chassis["device_id"], "name", "RCH2_P0024")
+    window._set_declared("node", chassis["node_id"], "name", "RCH2_P0024")
 
     _set_filter(window, "address", "RCH2_P0024")
     assert window.proxy.rowCount() == 0
@@ -140,6 +141,116 @@ def test_slot_column_shows_the_number_and_filters_rows(window):
 
     _set_filter(window, "slot", "10")
     assert window.proxy.rowCount() == 1
+
+
+def test_empty_and_not_empty_filters(window):
+    window.model.set_rows(
+        [
+            {"address": "bp/1", "kind": "module", "slot": 1, "model": "A"},
+            {"address": "bp/2", "kind": "module", "slot": None, "model": ""},
+        ]
+    )
+
+    _set_filter(window, "slot", EMPTY_FILTER)
+    assert window.proxy.rowCount() == 1
+    assert window.proxy.data(window.proxy.index(0, COLUMNS.index("address"))) == "bp/2"
+
+    _set_filter(window, "slot", NOT_EMPTY_FILTER)
+    assert window.proxy.rowCount() == 1
+    assert window.proxy.data(window.proxy.index(0, COLUMNS.index("address"))) == "bp/1"
+
+    _set_filter(window, "slot", "")
+    assert window.proxy.rowCount() == 2
+
+
+def test_context_menu_filters_by_the_cell_value(window, monkeypatch):
+    from PyQt6.QtWidgets import QMenu
+
+    window.resize(1000, 700)
+    window.show()
+    window.model.set_rows(
+        [
+            {"address": "bp/1", "kind": "module", "system": "Plant A"},
+            {"address": "bp/2", "kind": "module", "system": "Plant B"},
+        ]
+    )
+    column = COLUMNS.index("system")
+    index = window.proxy.index(0, column)
+    position = window.table.visualRect(index).center()
+
+    def trigger_filter(menu, *_args):
+        for action in menu.actions():
+            if action.text() == "Фильтр по значению":
+                action.trigger()
+                return
+
+    monkeypatch.setattr(QMenu, "exec", trigger_filter)
+    window._table_context_menu(position)
+
+    assert window.filter_bar.filters()["system"] == ["Plant A"]
+    assert window.proxy.rowCount() == 1
+
+
+def test_physical_order_groups_chassis_then_slots(window):
+    rows = window._annotate_chassis(
+        [
+            {
+                "system": "S",
+                "system_id": "s1",
+                "address": "bp/2",
+                "kind": "module",
+                "slot": 2,
+                "model": "M2",
+            },
+            {
+                "system": "S",
+                "system_id": "s1",
+                "address": "",
+                "kind": "chassis",
+                "name": "B",
+            },
+            {
+                "system": "S",
+                "system_id": "s1",
+                "address": "bp/2/cnet/3/bp/1",
+                "kind": "module",
+                "slot": 1,
+                "model": "M3",
+            },
+            {
+                "system": "S",
+                "system_id": "s1",
+                "address": "bp/2/cnet/3",
+                "kind": "chassis",
+                "name": "A",
+            },
+            {
+                "system": "S",
+                "system_id": "s1",
+                "address": "bp/1",
+                "kind": "module",
+                "slot": 1,
+                "model": "M1",
+            },
+        ]
+    )
+    rows.sort(key=window._physical_sort_key)
+
+    assert [row["address"] for row in rows] == [
+        "bp/2/cnet/3",
+        "bp/2/cnet/3/bp/1",
+        "",
+        "bp/1",
+        "bp/2",
+    ]
+    assert rows[1]["chassis"] == "A"
+    assert rows[2]["chassis"] == ""
+    assert rows[3]["chassis"] == "B"
+
+    window.model.set_rows(rows)
+    column = COLUMNS.index("chassis")
+    assert window.model.data(window.model.index(1, column)) == "A"
+    assert window.model.data(window.model.index(3, column)) == "B"
 
 
 def test_language_selector_is_right_aligned_in_the_toolbar(window):
@@ -246,34 +357,57 @@ def test_root_chassis_address_falls_back_to_root(window):
     assert window.proxy.data(window.proxy.index(row, COLUMNS.index("address"))) == "root"
 
 
-def test_chassis_name_is_stored_on_the_serial(window):
+def test_chassis_name_is_stored_on_the_logical_node(window):
     from irt.db.clock import load_clock
     from irt.db.repo import append_declared
     from irt.domain.ids import new_id
     from irt.domain.models import DeclaredRecord
 
+    node = window.conn.execute(
+        "SELECT node_id FROM node WHERE kind = 'chassis' AND address = ''"
+    ).fetchone()
     device = window.conn.execute(
         "SELECT device_id FROM device WHERE kind = 'chassis'"
     ).fetchone()
     clock = load_clock(window.conn, "sta-a")
-    append_declared(
-        window.conn,
-        DeclaredRecord(
-            dec_id=new_id(),
-            entity_type="device",
-            entity_id=device["device_id"],
-            field="name",
-            value="A",
-            hlc=clock.now(),
-            station_id="sta-a",
-            created_at=1,
-        ),
-    )
+    for entity_type, entity_id, value in (
+        ("node", node["node_id"], "A"),
+        ("device", device["device_id"], "OLD_DEVICE_NAME"),
+    ):
+        append_declared(
+            window.conn,
+            DeclaredRecord(
+                dec_id=new_id(),
+                entity_type=entity_type,
+                entity_id=entity_id,
+                field="name",
+                value=value,
+                hlc=clock.now(),
+                station_id="sta-a",
+                created_at=1,
+            ),
+        )
     window.refresh()
 
     row = _chassis_row(window)
     assert window.proxy.data(window.proxy.index(row, COLUMNS.index("address"))) == "root"
     assert window.proxy.data(window.proxy.index(row, COLUMNS.index("name"))) == "A"
+
+
+def test_confirmed_redundant_chassis_uses_the_device_name(window):
+    chassis_index = _row_index(window, "chassis")
+    chassis = window.model.row_at(chassis_index)
+    window._set_declared("node", chassis["node_id"], "name", "NODE_NAME")
+    window._set_declared("device", chassis["device_id"], "name", "RED_A")
+    window._set_declared(
+        "device", chassis["device_id"], "redundancy_position", "A"
+    )
+
+    chassis_index = _row_index(window, "chassis")
+    model = window.model
+    assert (
+        model.data(model.index(chassis_index, COLUMNS.index("name"))) == "RED_A"
+    )
 
 
 def _add_system(window, name: str, entry_point: str, serial: str) -> str:

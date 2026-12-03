@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSizePolicy,
@@ -42,29 +43,37 @@ from irt.db.history import device_timeline
 from irt.db.projections import rebuild
 from irt.db.queries import (
     chassis_by_address,
+    chassis_by_serial,
     device_comments,
-    device_names,
     display_composition,
     inventory,
     list_systems,
     location_catalog,
     node_locations,
     node_names,
+    redundancy_candidates,
+    redundancy_groups,
     set_declared_value,
     system_nodes,
 )
 from irt.db.repo import ensure_system_named, find_system_by_name, set_node_location
 from irt.db.topology import redundancy_events
+from irt.domain.ids import new_id
 from irt.ui.busy import busy
 from irt.ui.dialogs import AddSystemDialog, DiffDialog, ScanDialog
-from irt.ui.filters import ColumnFilterBar
+from irt.ui.filters import (
+    EMPTY_FILTER,
+    NOT_EMPTY_FILTER,
+    ColumnFilterBar,
+)
 from irt.ui.i18n import LANGUAGES, tr
 from irt.ui.model import COLUMNS, ColumnFilterProxy, CompositionModel, chassis_container
 from irt.ui.worker import ScanWorker
 
-# Application-wide shortcuts. Alt+2..Alt+9 are reserved for future views.
+# Application-wide shortcuts. Alt+3..Alt+9 are reserved for future views.
 SHORTCUT_TOGGLE_LEFT_PANEL = "Alt+1"
 SHORTCUT_RESET_TABLE_FILTERS = "Alt+0"
+SHORTCUT_PHYSICAL_ORDER = "Alt+2"
 
 
 class MainWindow(QMainWindow):
@@ -85,6 +94,8 @@ class MainWindow(QMainWindow):
         self._suppressed_filter_item: QTreeWidgetItem | None = None
         self._location_system = ""
         self._left_panel_width: int | None = None
+        self.physical_order = False
+        self._unnamed_chassis = 0
 
         self.model = CompositionModel(self.language)
         self.proxy = ColumnFilterProxy(self)
@@ -106,6 +117,10 @@ class MainWindow(QMainWindow):
         self.action_diff = self.toolbar.addAction("", self.show_diff)
         self.toolbar.addSeparator()
         self.action_locations = self.toolbar.addAction("", self.manage_locations)
+        self.action_redundancy = self.toolbar.addAction("", self.configure_redundancy)
+        self.action_by_chassis = self.toolbar.addAction("", self.toggle_physical_order)
+        self.action_by_chassis.setCheckable(True)
+        self.action_by_chassis.setShortcut(QKeySequence(SHORTCUT_PHYSICAL_ORDER))
         self.toolbar.addSeparator()
 
         spacer = QWidget()
@@ -155,6 +170,10 @@ class MainWindow(QMainWindow):
         self.table.sortByColumn(-1, Qt.SortOrder.AscendingOrder)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setVisible(False)
+        self.table.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.table.customContextMenuRequested.connect(self._table_context_menu)
         self.table.selectionModel().selectionChanged.connect(self._table_selection_changed)
 
         self.filter_bar = ColumnFilterBar(COLUMNS, self.language)
@@ -301,6 +320,8 @@ class MainWindow(QMainWindow):
         self.action_scan.setText(tr_("scan"))
         self.action_diff.setText(tr_("diff"))
         self.action_locations.setText(tr_("locations"))
+        self.action_redundancy.setText(tr_("redundancy_setup"))
+        self.action_by_chassis.setText(tr_("by_chassis"))
         self.btn_save_location.setText(tr_("save_location"))
         self.system_filter.setPlaceholderText(tr_("system_filter"))
         self.filter_bar.set_language(self.language)
@@ -351,7 +372,6 @@ class MainWindow(QMainWindow):
         names = node_names(self.conn)
         comments = device_comments(self.conn)
         self._names = names
-        self._device_names = device_names(self.conn)
         self._comments = comments
         self._system_names = {summary.system_id: summary.name for summary in systems}
         self._systems = systems
@@ -442,11 +462,8 @@ class MainWindow(QMainWindow):
             if node["kind"] not in ("chassis", "segment"):
                 continue
             chassis = self._chassis.get(system_id, {}).get(node["address"])
-            label = (
-                self._device_names.get(chassis["device_id"])
-                if chassis is not None
-                else None
-            ) or names.get(node["node_id"])
+            label = chassis["name"] if chassis is not None else ""
+            label = label or names.get(node["node_id"])
             if not label:
                 label = tr(self.language, "chassis")
                 if node["address"]:
@@ -517,10 +534,8 @@ class MainWindow(QMainWindow):
     def _node_label(self, node: sqlite3.Row, names: dict) -> str:
         if node["kind"] in ("chassis", "segment"):
             chassis = self._chassis.get(node["system_id"], {}).get(node["address"])
-            if chassis is not None:
-                device_name = self._device_names.get(chassis["device_id"])
-                if device_name:
-                    return device_name
+            if chassis is not None and chassis["name"]:
+                return chassis["name"]
         custom = names.get(node["node_id"])
         if custom:
             return custom
@@ -594,7 +609,14 @@ class MainWindow(QMainWindow):
 
     def _reload_table(self) -> None:
         self.model.system_name = self._system_names.get(self._system_id or "", "")
-        rows = self._composition()
+        rows = self._annotate_chassis(self._composition())
+        self._unnamed_chassis = sum(
+            1
+            for row in rows
+            if row.get("kind") == "chassis" and not row.get("name")
+        )
+        if self.physical_order:
+            rows.sort(key=self._physical_sort_key)
         self.model.set_rows(rows)
         self._fit_columns(rows)
         header = self.table.horizontalHeader()
@@ -604,6 +626,115 @@ class MainWindow(QMainWindow):
             COLUMNS.index("model"), QHeaderView.ResizeMode.Stretch
         )
         self._update_status()
+
+    def toggle_physical_order(self, checked: bool) -> None:
+        """Group the table by logical chassis, then by slot."""
+        self.physical_order = bool(checked)
+        self.table.setSortingEnabled(False)
+        self.proxy.sort(-1)
+        self.table.horizontalHeader().setSortIndicator(
+            -1, Qt.SortOrder.AscendingOrder
+        )
+        self.table.setSortingEnabled(not self.physical_order)
+        self._reload_table()
+
+    def _annotate_chassis(self, rows: list[dict]) -> list[dict]:
+        by_system: dict[str, dict[str, dict]] = {}
+        for row in rows:
+            if row.get("kind") == "chassis":
+                by_system.setdefault(row.get("system_id") or "", {})[
+                    row.get("address") or ""
+                ] = row
+        for row in rows:
+            row["chassis"] = ""
+            row["_physical_key"] = self._orphan_key(row)
+            if row.get("kind") == "chassis":
+                row["_physical_key"] = self._chassis_row_key(row)
+                continue
+            parent = self._logical_parent(
+                row.get("address") or "",
+                by_system.get(row.get("system_id") or "", {}),
+            )
+            if parent is None:
+                continue
+            row["chassis"] = self._chassis_label(parent)
+            row["_physical_key"] = self._module_key(row, parent)
+        return rows
+
+    def _chassis_row_key(self, row: dict) -> tuple:
+        return (
+            (row.get("system") or "").casefold(),
+            *self._chassis_key(row),
+            0,
+            -1,
+            (row.get("address") or "").casefold(),
+            "",
+            (row.get("serial") or "").casefold(),
+        )
+
+    def _logical_parent(
+        self, address: str, chassis: dict[str, dict]
+    ) -> dict | None:
+        if address in chassis:
+            return chassis[address]
+        if not address:
+            return None
+        parts = address.split("/")
+        while len(parts) >= 2:
+            parts = parts[:-2]
+            candidate = "/".join(parts)
+            if candidate in chassis:
+                return chassis[candidate]
+            if not candidate:
+                break
+        return None
+
+    def _chassis_label(self, chassis: dict) -> str:
+        name = chassis.get("name") or ""
+        if name:
+            return name
+        return chassis_container(chassis.get("address") or "")
+
+    def _chassis_key(self, chassis: dict) -> tuple[int, str, str]:
+        name = chassis.get("name") or ""
+        if name:
+            return (0, name.casefold(), chassis.get("address") or "")
+        return (
+            1,
+            self._chassis_label(chassis).casefold(),
+            chassis.get("address") or "",
+        )
+
+    def _module_key(self, row: dict, parent: dict) -> tuple:
+        slot = row.get("slot")
+        return (
+            (row.get("system") or "").casefold(),
+            *self._chassis_key(parent),
+            1,
+            slot if isinstance(slot, int) else 9999,
+            (row.get("address") or "").casefold(),
+            (row.get("model") or "").casefold(),
+            (row.get("serial") or "").casefold(),
+        )
+
+    def _orphan_key(self, row: dict) -> tuple:
+        return (
+            (row.get("system") or "").casefold(),
+            2,
+            "",
+            "",
+            2 if row.get("kind") != "chassis" else 0,
+            row.get("slot") if isinstance(row.get("slot"), int) else 9999,
+            (row.get("address") or "").casefold(),
+            (row.get("model") or "").casefold(),
+            (row.get("serial") or "").casefold(),
+        )
+
+    def _physical_sort_key(self, row: dict) -> tuple:
+        key = row.get("_physical_key")
+        if key is not None:
+            return key
+        return self._orphan_key(row)
 
     def _fit_columns(self, rows: list[dict]) -> None:
         """Fit columns from a sample: resizing all 4000 rows is too slow."""
@@ -651,12 +782,18 @@ class MainWindow(QMainWindow):
         devices = sum(summary.devices for summary in self._systems)
         shown = self.proxy.rowCount()
         total = self.model.rowCount()
-        self.status_label.setText(
+        text = (
             f"{tr(self.language, 'systems')}: {len(self._systems)} "
             f"({tr(self.language, 'for_scan')} {checked})   "
             f"{tr(self.language, 'devices')}: {devices}   "
             f"{tr(self.language, 'shown')}: {shown}/{total}"
         )
+        if self._unnamed_chassis:
+            text += (
+                f"   {tr(self.language, 'unnamed_chassis')}: "
+                f"{self._unnamed_chassis}"
+            )
+        self.status_label.setText(text)
 
     def _filters_changed(self) -> None:
         self.proxy.set_column_filters(self.filter_bar.filters())
@@ -810,6 +947,144 @@ class MainWindow(QMainWindow):
     def _table_selection_changed(self) -> None:
         self._update_detail()
 
+    def _table_context_menu(self, pos) -> None:
+        index = self.table.indexAt(pos)
+        if not index.isValid():
+            return
+        self.table.selectRow(index.row())
+        source = self.proxy.mapToSource(index)
+        row = self.model.row_at(source.row()) or {}
+        column = COLUMNS[index.column()]
+        value = self.model.data(source)
+        text = "" if value is None else str(value)
+
+        menu = QMenu(self)
+        if text:
+            menu.addAction(
+                tr(self.language, "filter_by_value"),
+                lambda: self.filter_bar.set_filter(column, text),
+            )
+        menu.addAction(
+            tr(self.language, "filter_empty"),
+            lambda: self.filter_bar.set_filter(column, EMPTY_FILTER),
+        )
+        menu.addAction(
+            tr(self.language, "filter_not_empty"),
+            lambda: self.filter_bar.set_filter(column, NOT_EMPTY_FILTER),
+        )
+        menu.addSeparator()
+        menu.addAction(
+            tr(self.language, "clear_column_filter"),
+            lambda: self.filter_bar.clear_filter(column),
+        )
+        if row.get("kind") == "chassis":
+            menu.addSeparator()
+            menu.addAction(
+                tr(self.language, "rename_chassis"),
+                lambda: self._rename_chassis_row(row),
+            )
+            redundancy = menu.addMenu(tr(self.language, "redundancy_setup"))
+            redundancy.addAction(
+                tr(self.language, "redundancy_a"),
+                lambda: self._assign_redundancy(row, "A"),
+            )
+            redundancy.addAction(
+                tr(self.language, "redundancy_b"),
+                lambda: self._assign_redundancy(row, "B"),
+            )
+            redundancy.addAction(
+                tr(self.language, "redundancy_clear"),
+                lambda: self._assign_redundancy(row, None),
+            )
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _assign_redundancy(self, row: dict, position: str | None) -> None:
+        device_id = row.get("device_id") or ""
+        if not device_id:
+            return
+        system_id = row.get("system_id") or ""
+        clock = load_clock(self.conn, self.settings.station_id)
+
+        def declare(field: str, value: str, target: str = device_id) -> None:
+            set_declared_value(
+                self.conn,
+                entity_type="device",
+                entity_id=target,
+                field=field,
+                value=value,
+                station_id=self.settings.station_id,
+                clock=clock,
+                author=self.settings.station_name,
+            )
+
+        if position is None:
+            declare("redundancy_position", "")
+            declare("redundancy_group", "")
+            self.refresh()
+            return
+
+        others = [
+            item
+            for item in self._rows_by_system.get(system_id, [])
+            if item.get("kind") == "chassis"
+            and item.get("device_id") != device_id
+        ]
+        same = next(
+            (item for item in others if item.get("redundancy_position") == position),
+            None,
+        )
+        opposite = "B" if position == "A" else "A"
+        partner = next(
+            (item for item in others if item.get("redundancy_position") == opposite),
+            None,
+        )
+        group = (partner or {}).get("redundancy_group") or new_id()
+        default = row.get("device_name") or row.get("node_name") or row.get("serial") or ""
+        text, ok = QInputDialog.getText(
+            self,
+            tr(self.language, "redundancy_setup"),
+            f"{tr(self.language, 'redundancy_name')} {position}",
+            text=default,
+        )
+        if not ok:
+            return
+        if same is not None:
+            declare(
+                "redundancy_position", "", target=same.get("device_id") or ""
+            )
+            declare("redundancy_group", "", target=same.get("device_id") or "")
+        if partner is not None and not partner.get("redundancy_group"):
+            declare(
+                "redundancy_group",
+                group,
+                target=partner.get("device_id") or "",
+            )
+        declare("redundancy_group", group)
+        declare("redundancy_position", position)
+        declare("name", text.strip())
+        self.refresh()
+
+    def _rename_chassis_row(self, row: dict) -> None:
+        if row.get("redundancy_position"):
+            entity_type = "device"
+            entity_id = row.get("device_id") or ""
+            current = row.get("device_name") or ""
+        else:
+            entity_type = "node"
+            entity_id = row.get("node_id") or ""
+            current = row.get("node_name") or ""
+        if not entity_id:
+            return
+        text, ok = QInputDialog.getText(
+            self,
+            tr(self.language, "rename_chassis"),
+            tr(self.language, "edit_name"),
+            text=current,
+        )
+        if not ok:
+            return
+        self._set_declared(entity_type, entity_id, "name", text.strip())
+
     def _selected_row(self) -> dict | None:
         selection = self.table.selectionModel().selection()
         if selection.isEmpty():
@@ -873,6 +1148,30 @@ class MainWindow(QMainWindow):
         self.detail.setPlainText("\n".join(lines))
 
     # -- actions ------------------------------------------------------------
+    def _chassis_name_target(
+        self, system_id: str | None, address: str
+    ) -> tuple[str, str, str] | None:
+        """Return (entity_type, entity_id, current_name) for a chassis name.
+
+        Confirmed redundant chassis keep their name on the physical device,
+        because the path cannot distinguish the upper and lower unit. All
+        other chassis keep the name on the logical node, so a replacement
+        inherits it.
+        """
+        chassis = self._chassis.get(system_id or "", {}).get(address)
+        if chassis is None:
+            return None
+        if chassis.get("redundancy_position"):
+            return (
+                "device",
+                chassis["device_id"],
+                chassis.get("device_name") or "",
+            )
+        node_id = chassis.get("node_id") or chassis.get("chassis_node_id")
+        if not node_id:
+            return None
+        return "node", node_id, chassis.get("node_name") or ""
+
     def rename_selected(self) -> None:
         target = self._current
         if not target:
@@ -882,13 +1181,11 @@ class MainWindow(QMainWindow):
         current = ""
         node_kind = target.get("node_kind")
         if entity_type == "node" and node_kind in ("chassis", "segment"):
-            chassis = self._chassis.get(target.get("system_id"), {}).get(
-                target.get("address", "")
+            name_target = self._chassis_name_target(
+                target.get("system_id"), target.get("address", "")
             )
-            if chassis is not None:
-                entity_type = "device"
-                entity_id = chassis["device_id"]
-                current = self._device_names.get(entity_id, "")
+            if name_target is not None:
+                entity_type, entity_id, current = name_target
         if entity_type == "node" and not current:
             current = self._names.get(entity_id, "")
         elif entity_type == "system":
@@ -1006,6 +1303,102 @@ class MainWindow(QMainWindow):
         self.system_filter.clear()
         self.refresh()
         return system_id
+
+    def configure_redundancy(self) -> None:
+        """Confirm automatically detected redundant chassis pairs."""
+        candidates = redundancy_candidates(self.conn)
+        if not candidates:
+            QMessageBox.information(
+                self,
+                tr(self.language, "redundancy_setup"),
+                tr(self.language, "redundancy_none"),
+            )
+            return
+        by_serial = chassis_by_serial(self.conn)
+        confirmed = {
+            item["device_id"]
+            for items in redundancy_groups(self.conn).values()
+            for item in items
+        }
+        handled = 0
+        for first, second in candidates:
+            row_a = by_serial.get(first)
+            row_b = by_serial.get(second)
+            if row_a is None or row_b is None:
+                continue
+            if (
+                row_a["device_id"] in confirmed
+                or row_b["device_id"] in confirmed
+            ):
+                continue
+            labels = [
+                f"{first} ({row_a['address'] or 'root'})",
+                f"{second} ({row_b['address'] or 'root'})",
+            ]
+            answer = QMessageBox.question(
+                self,
+                tr(self.language, "redundancy_setup"),
+                f"{tr(self.language, 'redundancy_confirm')}\n"
+                + "\n".join(labels),
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                continue
+            top, ok = QInputDialog.getItem(
+                self,
+                tr(self.language, "redundancy_setup"),
+                tr(self.language, "redundancy_top"),
+                labels,
+                0,
+                False,
+            )
+            if not ok:
+                continue
+            top_serial = first if top == labels[0] else second
+            other_serial = second if top_serial == first else first
+            names: dict[str, str] = {}
+            for serial, position in ((top_serial, "A"), (other_serial, "B")):
+                entry = row_a if serial == first else row_b
+                chassis = self._chassis.get(entry["system_id"], {}).get(
+                    entry["address"]
+                )
+                default = ""
+                if chassis is not None:
+                    default = chassis.get("device_name") or chassis.get("name") or ""
+                text, ok = QInputDialog.getText(
+                    self,
+                    tr(self.language, "redundancy_setup"),
+                    f"{tr(self.language, 'redundancy_name')} {position}",
+                    text=default or serial,
+                )
+                if not ok:
+                    break
+                names[position] = text.strip()
+            else:
+                group = new_id()
+                clock = load_clock(self.conn, self.settings.station_id)
+                for serial, position in ((top_serial, "A"), (other_serial, "B")):
+                    entry = row_a if serial == first else row_b
+                    for field, value in (
+                        ("redundancy_group", group),
+                        ("redundancy_position", position),
+                        ("name", names[position]),
+                    ):
+                        set_declared_value(
+                            self.conn,
+                            entity_type="device",
+                            entity_id=entry["device_id"],
+                            field=field,
+                            value=value,
+                            station_id=self.settings.station_id,
+                            clock=clock,
+                            author=self.settings.station_name,
+                        )
+                    confirmed.add(entry["device_id"])
+                handled += 1
+        if handled:
+            self.refresh()
 
     def manage_locations(self) -> None:
         if not self._system_id:

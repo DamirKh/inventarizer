@@ -447,7 +447,7 @@ def test_migration_v19_removes_same_scan_chassis_loop_duplicates(tmp_path):
                 scan_id="bad-scan",
             ),
         )
-    assert migrate(conn) == 19
+    assert migrate(conn) == 20
     assert [
         row["address"]
         for row in conn.execute(
@@ -460,4 +460,99 @@ def test_migration_v19_removes_same_scan_chassis_loop_duplicates(tmp_path):
             "SELECT n.address FROM placement p JOIN node n ON n.node_id = p.location_id"
         )
     ] == [""]
+    conn.close()
+
+
+def test_migration_v20_moves_chassis_name_to_the_logical_node(tmp_path):
+    from irt.db.connect import connect
+    from irt.db.migrate import migrate
+    from irt.db.projections import declared_value, rebuild
+    from irt.db.repo import (
+        append_chassis_observation,
+        append_declared,
+        ensure_device,
+        ensure_node,
+        ensure_station,
+        ensure_system,
+    )
+    from irt.domain.identity import resolve_chassis_identity
+    from irt.domain.models import DeclaredRecord
+
+    conn = connect(tmp_path / "names.db")
+    migrate(conn, target=19)
+    ensure_station(conn, "sta-a", "A", created_at=1, is_local=True)
+    ensure_system(conn, "sys-1", created_at=1, entry_point="10.0.0.1")
+    ensure_node(
+        conn, "root", kind="chassis", address="", system_id="sys-1", created_at=1
+    )
+    device = ensure_device(
+        conn,
+        resolve_chassis_identity(serial="00ABCDEF"),
+        created_at=1,
+        first_seen_at=1,
+        kind="chassis",
+    )
+    conn.execute(
+        "INSERT INTO scan (scan_id, station_id, system_id, started_at,"
+        " finished_at, status) VALUES ('scan-1', 'sta-a', 'sys-1', 1, 1, 'ok')"
+    )
+    append_chassis_observation(
+        conn,
+        obs_id="obs-1",
+        scan_id="scan-1",
+        station_id="sta-a",
+        system_id="sys-1",
+        address="",
+        device_id=device,
+        serial="00abcdef",
+        size=10,
+        hlc="000000000000001-000000",
+        observed_at=1,
+    )
+    append_declared(
+        conn,
+        DeclaredRecord(
+            dec_id="name-1",
+            entity_type="device",
+            entity_id=device,
+            field="name",
+            value="LOGICAL_A",
+            hlc="000000000000001-000001",
+            station_id="sta-a",
+            created_at=1,
+        ),
+    )
+    rebuild(conn)
+
+    assert migrate(conn) == 20
+    assert declared_value(conn, "node", "root", "name") == "LOGICAL_A"
+
+    # A replacement chassis at the same logical position inherits the name.
+    conn.execute(
+        "INSERT INTO scan (scan_id, station_id, system_id, started_at,"
+        " finished_at, status) VALUES ('scan-2', 'sta-a', 'sys-1', 2, 2, 'ok')"
+    )
+    replacement = ensure_device(
+        conn,
+        resolve_chassis_identity(serial="00FEDCBA"),
+        created_at=2,
+        first_seen_at=2,
+        kind="chassis",
+    )
+    append_chassis_observation(
+        conn,
+        obs_id="obs-2",
+        scan_id="scan-2",
+        station_id="sta-a",
+        system_id="sys-1",
+        address="",
+        device_id=replacement,
+        serial="00fedcba",
+        size=10,
+        hlc="000000000000002-000000",
+        observed_at=2,
+    )
+    rebuild(conn)
+    assert declared_value(conn, "device", replacement, "name") is None
+    assert declared_value(conn, "node", "root", "name") == "LOGICAL_A"
     conn.close()

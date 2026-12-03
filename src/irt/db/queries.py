@@ -82,6 +82,81 @@ def device_names(conn: sqlite3.Connection) -> dict[str, str]:
     return {row["entity_id"]: _json_text(row["value_json"]) for row in rows}
 
 
+def declared_values(
+    conn: sqlite3.Connection, entity_type: str, field: str
+) -> dict[str, str]:
+    rows = conn.execute(
+        """
+        SELECT entity_id, value_json FROM proj_declared_latest
+        WHERE entity_type = ? AND field = ?
+        """,
+        (entity_type, field),
+    ).fetchall()
+    return {row["entity_id"]: _json_text(row["value_json"]) for row in rows}
+
+
+def chassis_by_serial(conn: sqlite3.Connection) -> dict[str, dict]:
+    """Current chassis positions keyed by normalised backplane serial."""
+    rows = conn.execute(
+        """
+        SELECT ch.system_id, ch.address, ch.device_id, ch.serial
+        FROM v_chassis_current ch
+        WHERE ch.device_id IS NOT NULL AND ch.serial IS NOT NULL
+        """
+    ).fetchall()
+    result: dict[str, dict] = {}
+    for row in rows:
+        serial = (row["serial"] or "").strip().upper()
+        if serial and serial not in result:
+            result[serial] = dict(row)
+    return result
+
+
+def redundancy_groups(conn: sqlite3.Connection) -> dict[str, list[dict]]:
+    """Confirmed redundant chassis grouped by their redundancy_group value."""
+    positions = declared_values(conn, "device", "redundancy_position")
+    groups = declared_values(conn, "device", "redundancy_group")
+    names = declared_values(conn, "device", "name")
+    serials: dict[str, str] = {}
+    for row in conn.execute("SELECT device_id, serial FROM device WHERE kind = 'chassis'"):
+        serials[row["device_id"]] = row["serial"] or ""
+    result: dict[str, list[dict]] = {}
+    for device_id, position in positions.items():
+        group = groups.get(device_id, "")
+        if not group or position not in ("A", "B"):
+            continue
+        result.setdefault(group, []).append(
+            {
+                "device_id": device_id,
+                "serial": serials.get(device_id, ""),
+                "position": position,
+                "name": names.get(device_id, ""),
+            }
+        )
+    return result
+
+
+def redundancy_candidates(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """Serial pairs seen swapping addresses in a redundancy event."""
+    pairs: set[tuple[str, str]] = set()
+    for row in conn.execute(
+        """
+        SELECT payload_json FROM topology_event
+        WHERE kind = 'redundancy_switch'
+        """
+    ):
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except json.JSONDecodeError:
+            continue
+        for pair in payload.get("pairs", []):
+            first = str((pair.get("a") or {}).get("serial") or "").upper()
+            second = str((pair.get("b") or {}).get("serial") or "").upper()
+            if first and second and first != second:
+                pairs.add(tuple(sorted((first, second))))
+    return sorted(pairs)
+
+
 def device_comments(conn: sqlite3.Connection) -> dict[str, str]:
     rows = conn.execute(
         """
@@ -203,11 +278,22 @@ def container_path(conn: sqlite3.Connection, container_id: str) -> str | None:
 
 def chassis_by_address(
     conn: sqlite3.Connection, system_id: str
-) -> dict[str, sqlite3.Row]:
+) -> dict[str, dict]:
     rows = conn.execute(
         """
-        SELECT c.*, d.is_synthetic
+        SELECT c.*, d.is_synthetic,
+               n.node_id AS chassis_node_id,
+               (SELECT dn.value_json FROM proj_declared_latest dn
+                 WHERE dn.entity_type = 'node' AND dn.entity_id = n.node_id
+                   AND dn.field = 'name') AS node_name_json,
+               (SELECT dn.value_json FROM proj_declared_latest dn
+                 WHERE dn.entity_type = 'device' AND dn.entity_id = c.device_id
+                   AND dn.field = 'name') AS device_name_json,
+               (SELECT dn.value_json FROM proj_declared_latest dn
+                 WHERE dn.entity_type = 'device' AND dn.entity_id = c.device_id
+                   AND dn.field = 'redundancy_position') AS redundancy_json
         FROM chassis_observation c
+        LEFT JOIN node n ON n.system_id = c.system_id AND n.address = c.address
         LEFT JOIN device d ON d.device_id = c.device_id
         WHERE c.system_id = ?
           AND c.hlc = (
@@ -217,7 +303,15 @@ def chassis_by_address(
         """,
         (system_id,),
     ).fetchall()
-    return {row["address"]: row for row in rows}
+    result: dict[str, dict] = {}
+    for row in rows:
+        item = dict(row)
+        item["name"] = _chassis_name(item)
+        item["node_name"] = _json_text(item.get("node_name_json"))
+        item["device_name"] = _json_text(item.get("device_name_json"))
+        item["redundancy_position"] = _json_text(item.get("redundancy_json")) or None
+        result[item["address"]] = item
+    return result
 
 
 def system_nodes(conn: sqlite3.Connection, system_id: str) -> list[sqlite3.Row]:
@@ -320,7 +414,7 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
         SELECT ch.address,
                'chassis'         AS kind,
                'present'         AS observed_kind,
-               NULL              AS node_id,
+               n.node_id         AS node_id,
                NULL              AS device_key,
                ch.device_id,
                d.vendor,
@@ -329,8 +423,17 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
                d.is_synthetic,
                COALESCE(c.model, e.catalog) AS model,
                (SELECT dn.value_json FROM proj_declared_latest dn
+                 WHERE dn.entity_type = 'node' AND dn.entity_id = n.node_id
+                   AND dn.field = 'name') AS node_name_json,
+               (SELECT dn.value_json FROM proj_declared_latest dn
                  WHERE dn.entity_type = 'device' AND dn.entity_id = ch.device_id
-                   AND dn.field = 'name') AS name_json,
+                   AND dn.field = 'name') AS device_name_json,
+               (SELECT dn.value_json FROM proj_declared_latest dn
+                 WHERE dn.entity_type = 'device' AND dn.entity_id = ch.device_id
+                   AND dn.field = 'redundancy_position') AS redundancy_json,
+               (SELECT dn.value_json FROM proj_declared_latest dn
+                 WHERE dn.entity_type = 'device' AND dn.entity_id = ch.device_id
+                   AND dn.field = 'redundancy_group') AS redundancy_group_json,
                NULL              AS firmware,
                c.hw_rev,
                c.status          AS device_status,
@@ -343,6 +446,7 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
                ch.hlc,
                ch.scan_id
         FROM v_chassis_current ch
+        LEFT JOIN node n ON n.system_id = ch.system_id AND n.address = ch.address
         LEFT JOIN device d ON d.device_id = ch.device_id
         LEFT JOIN proj_device_current c ON c.device_id = ch.device_id
         LEFT JOIN v_latest_expectation e
@@ -362,9 +466,27 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
     result = [dict(row) for row in modules]
     for row in chassis:
         item = dict(row)
-        item["name"] = _json_text(item.get("name_json"))
+        item["name"] = _chassis_name(item)
+        item["node_name"] = _json_text(item.get("node_name_json"))
+        item["device_name"] = _json_text(item.get("device_name_json"))
+        item["redundancy_position"] = _json_text(item.get("redundancy_json")) or None
+        item["redundancy_group"] = _json_text(item.get("redundancy_group_json")) or None
         result.append(item)
     return result
+
+
+def _chassis_name(row: dict) -> str:
+    """Resolve a chassis name: device for confirmed redundant, else node."""
+    redundant = _declared_text(row, "redundancy_json", "redundancy_position")
+    if redundant:
+        return _declared_text(row, "device_name_json", "device_name")
+    return _declared_text(row, "node_name_json", "node_name")
+
+
+def _declared_text(row: dict, json_key: str, plain_key: str) -> str:
+    if row.get(json_key) is not None:
+        return _json_text(row.get(json_key))
+    return str(row.get(plain_key) or "")
 
 
 def display_composition(rows) -> list[dict]:
