@@ -8,6 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QHeaderView
 
 from irt.config import Settings
@@ -654,3 +655,69 @@ def test_create_system_adds_and_selects_it(window):
     assert item.text(1) == "10.0.0.3"
     assert window._create_system("Plant C", "10.0.0.3") is None
     assert window._create_system("Plant D", "not-an-ip") is None
+
+
+def _press_alt(window, key: Qt.Key) -> None:
+    window.show()
+    window.activateWindow()
+    QApplication.processEvents()
+    target = QApplication.focusWidget() or window
+    QTest.keyClick(target, key, Qt.KeyboardModifier.AltModifier)
+    QApplication.processEvents()
+
+
+def test_alt_1_toggles_the_left_panel(window):
+    _press_alt(window, Qt.Key.Key_1)
+    assert window.left_panel.isHidden()
+
+    _press_alt(window, Qt.Key.Key_1)
+    assert not window.left_panel.isHidden()
+
+
+def test_alt_1_restores_the_left_panel_width(window):
+    window.resize(1000, 700)
+    window.show()
+    window.splitter.setSizes([300, 700])
+    QApplication.processEvents()
+    before = window.splitter.sizes()[0]
+
+    _press_alt(window, Qt.Key.Key_1)
+    _press_alt(window, Qt.Key.Key_1)
+
+    assert abs(window.splitter.sizes()[0] - before) <= 2
+
+
+def test_alt_1_moves_focus_out_of_the_hidden_panel(window):
+    window.show()
+    window.system_filter.setFocus()
+    QApplication.processEvents()
+    assert window.system_filter.hasFocus()
+
+    _press_alt(window, Qt.Key.Key_1)
+
+    assert window.left_panel.isHidden()
+    assert window.table.hasFocus()
+
+
+def test_alt_0_clears_table_filters_and_search(window):
+    _add_system(window, "Plant B", "10.0.0.2", "BB")
+    _set_filter(window, "system", "Plant B")
+    window.search.setText("1756-EN2T")
+    assert window.proxy.rowCount() == 1
+
+    _press_alt(window, Qt.Key.Key_0)
+
+    assert all(not tokens for tokens in window.filter_bar.filters().values())
+    assert window.search.text() == ""
+    assert window.proxy.rowCount() == window.model.rowCount()
+
+
+def test_alt_0_leaves_tree_filter_and_checkboxes_alone(window):
+    window.system_filter.setText("sys-1")
+    item = window.tree.topLevelItem(0)
+    item.setCheckState(0, Qt.CheckState.Unchecked)
+
+    _press_alt(window, Qt.Key.Key_0)
+
+    assert window.system_filter.text() == "sys-1"
+    assert item.checkState(0) == Qt.CheckState.Unchecked

@@ -7,8 +7,10 @@ import time
 from collections import defaultdict
 
 from PyQt6.QtCore import Qt, QThread, QTimer
+from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QHBoxLayout,
@@ -59,6 +61,10 @@ from irt.ui.i18n import LANGUAGES, tr
 from irt.ui.model import COLUMNS, ColumnFilterProxy, CompositionModel, chassis_container
 from irt.ui.worker import ScanWorker
 
+# Application-wide shortcuts. Alt+2..Alt+9 are reserved for future views.
+SHORTCUT_TOGGLE_LEFT_PANEL = "Alt+1"
+SHORTCUT_RESET_TABLE_FILTERS = "Alt+0"
+
 
 class MainWindow(QMainWindow):
     def __init__(self, settings: Settings, conn: sqlite3.Connection) -> None:
@@ -77,12 +83,14 @@ class MainWindow(QMainWindow):
         self._syncing_checks = False
         self._suppressed_filter_item: QTreeWidgetItem | None = None
         self._location_system = ""
+        self._left_panel_width: int | None = None
 
         self.model = CompositionModel(self.language)
         self.proxy = ColumnFilterProxy(self)
         self.proxy.setSourceModel(self.model)
 
         self._build_ui()
+        self._install_shortcuts()
         self._apply_language()
         self.refresh()
 
@@ -132,8 +140,8 @@ class MainWindow(QMainWindow):
         filters.addWidget(self.check_all)
         filters.addWidget(self.system_filter, 1)
 
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
+        self.left_panel = QWidget()
+        left_layout = QVBoxLayout(self.left_panel)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.addLayout(filters)
         left_layout.addWidget(self.tree_tabs, 1)
@@ -198,15 +206,59 @@ class MainWindow(QMainWindow):
         self.detail_tabs.addTab(self.history_table, "")
         right_layout.addWidget(self.detail_tabs, 1)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(left)
-        splitter.addWidget(right)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 3)
-        self.setCentralWidget(splitter)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.addWidget(self.left_panel)
+        self.splitter.addWidget(right)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 3)
+        self.setCentralWidget(self.splitter)
 
         self.status_label = QLabel()
         self.statusBar().addWidget(self.status_label)
+
+    def _install_shortcuts(self) -> None:
+        self.shortcut_toggle_left_panel = QShortcut(
+            QKeySequence(SHORTCUT_TOGGLE_LEFT_PANEL), self
+        )
+        self.shortcut_toggle_left_panel.setContext(
+            Qt.ShortcutContext.WindowShortcut
+        )
+        self.shortcut_toggle_left_panel.activated.connect(self.toggle_left_panel)
+
+        self.shortcut_reset_table_filters = QShortcut(
+            QKeySequence(SHORTCUT_RESET_TABLE_FILTERS), self
+        )
+        self.shortcut_reset_table_filters.setContext(
+            Qt.ShortcutContext.WindowShortcut
+        )
+        self.shortcut_reset_table_filters.activated.connect(self.reset_table_filters)
+
+    def toggle_left_panel(self) -> None:
+        """Show or hide the tree panel, preserving its splitter width."""
+        if self.left_panel.isHidden():
+            self.left_panel.show()
+            sizes = self.splitter.sizes()
+            total = sum(sizes) or self.splitter.width() or 800
+            width = self._left_panel_width or max(1, total // 4)
+            width = min(max(1, width), max(1, total - 1))
+            self.splitter.setSizes([width, max(1, total - width)])
+            return
+
+        sizes = self.splitter.sizes()
+        if sizes and sizes[0] > 0:
+            self._left_panel_width = sizes[0]
+        focus = QApplication.focusWidget()
+        focus_was_in_panel = focus is not None and self.left_panel.isAncestorOf(
+            focus
+        )
+        self.left_panel.hide()
+        if focus_was_in_panel:
+            self.table.setFocus()
+
+    def reset_table_filters(self) -> None:
+        """Clear the column filters and the table search."""
+        self.filter_bar.clear_filters()
+        self.search.clear()
 
     def _make_tree(self) -> QTreeWidget:
         tree = QTreeWidget()
@@ -253,6 +305,12 @@ class MainWindow(QMainWindow):
         self.search.setPlaceholderText(tr_("search"))
         self.system_filter.setPlaceholderText(tr_("system_filter"))
         self.filter_bar.set_language(self.language)
+        self.filter_bar.reset_button.setToolTip(
+            f"{tr_('reset_table_filters')} ({SHORTCUT_RESET_TABLE_FILTERS})"
+        )
+        self.tree_tabs.setToolTip(
+            f"{tr_('tree_panel')} ({SHORTCUT_TOGGLE_LEFT_PANEL})"
+        )
         for tree in (self.tree, self.tree_composition):
             tree.setHeaderLabels([tr_("node"), tr_("info")])
         self.tree_tabs.setTabText(0, tr_("structure"))
