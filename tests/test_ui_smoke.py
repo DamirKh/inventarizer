@@ -126,6 +126,48 @@ def test_chassis_name_is_not_matched_by_the_address_filter(window):
     assert window.proxy.data(window.proxy.index(0, COLUMNS.index("name"))) == "RCH2_P0024"
 
 
+def test_physical_order_does_not_attach_virtual_modules_to_a_real_chassis(window):
+    rows = window._annotate_chassis(
+        [
+            {
+                "system": "S",
+                "system_id": "s1",
+                "address": "",
+                "kind": "chassis",
+                "name": "A",
+            },
+            {
+                "system": "S",
+                "system_id": "s1",
+                "address": "bp/2",
+                "kind": "module",
+                "slot": 2,
+                "model": "CN2R",
+            },
+            {
+                "system": "S",
+                "system_id": "s1",
+                "address": "bp/2/cnet/25",
+                "kind": "module",
+                "model": "PCIC",
+            },
+            {
+                "system": "S",
+                "system_id": "s1",
+                "address": "bp/2/cnet/25/bp/0",
+                "kind": "module",
+                "slot": 0,
+                "model": "M",
+            },
+        ]
+    )
+
+    by_address = {row["address"]: row for row in rows}
+    assert by_address["bp/2"]["chassis"] == "A"
+    assert by_address["bp/2/cnet/25/bp/0"]["chassis"] == "bp/2/cnet/25/bp"
+    assert by_address["bp/2/cnet/25"]["chassis"] == ""
+
+
 def test_physical_order_action_toggles_without_explicit_argument(window):
     window.action_by_chassis.setChecked(True)
     window.toggle_physical_order()

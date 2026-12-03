@@ -677,18 +677,14 @@ class MainWindow(QMainWindow):
     def _logical_parent(
         self, address: str, chassis: dict[str, dict]
     ) -> dict | None:
-        if address in chassis:
-            return chassis[address]
         if not address:
             return None
+        if address in chassis:
+            return chassis[address]
         parts = address.split("/")
-        while len(parts) >= 2:
-            parts = parts[:-2]
-            candidate = "/".join(parts)
-            if candidate in chassis:
-                return chassis[candidate]
-            if not candidate:
-                break
+        if len(parts) >= 2 and parts[-2] == "bp" and parts[-1].isdigit():
+            parent = "/".join(parts[:-2])
+            return chassis.get(parent) or {"address": parent, "name": ""}
         return None
 
     def _chassis_label(self, chassis: dict) -> str:
