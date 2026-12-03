@@ -89,9 +89,9 @@ def test_language_switch_reloads_the_model(window):
 
 
 def test_search_filters_rows(window):
-    window.search.setText("1756-EN2T")
+    window.filter_bar.edits[COLUMNS.index("model")].setText("1756-EN2T")
     assert window.proxy.rowCount() == 1
-    window.search.setText("no-such-device")
+    window.filter_bar.edits[COLUMNS.index("model")].setText("no-such-device")
     assert window.proxy.rowCount() == 0
 
 
@@ -699,16 +699,14 @@ def test_alt_1_moves_focus_out_of_the_hidden_panel(window):
     assert window.table.hasFocus()
 
 
-def test_alt_0_clears_table_filters_and_search(window):
+def test_alt_0_clears_table_filters(window):
     _add_system(window, "Plant B", "10.0.0.2", "BB")
     _set_filter(window, "system", "Plant B")
-    window.search.setText("1756-EN2T")
-    assert window.proxy.rowCount() == 1
+    assert window.proxy.rowCount() == 2
 
     _press_alt(window, Qt.Key.Key_0)
 
     assert all(not tokens for tokens in window.filter_bar.filters().values())
-    assert window.search.text() == ""
     assert window.proxy.rowCount() == window.model.rowCount()
 
 

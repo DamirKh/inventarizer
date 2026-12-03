@@ -139,30 +139,11 @@ def _kind_label(language: str, kind: str | None) -> str:
 
 
 class ColumnFilterProxy(QSortFilterProxyModel):
-    """Global search plus OR-within / AND-between column filters."""
-
-    _FIELDS = (
-        "system",
-        "address",
-        "name",
-        "room",
-        "rack",
-        "kind",
-        "model",
-        "serial",
-        "firmware",
-        "status",
-        "vendor",
-    )
+    """OR-within / AND-between column filters."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._needle = ""
         self._column_filters: dict[int, list[str]] = {}
-
-    def set_search(self, text: str) -> None:
-        self._needle = text.strip().casefold()
-        self.invalidateFilter()
 
     def set_column_filters(self, filters: dict[str, list[str]]) -> None:
         self._column_filters = {}
@@ -178,12 +159,6 @@ class ColumnFilterProxy(QSortFilterProxyModel):
         model = self.sourceModel()
         index = model.index(source_row, 0, source_parent)
         row = model.data(index, Qt.ItemDataRole.UserRole) or {}
-        if self._needle:
-            haystack = " ".join(
-                str(row.get(field) or "") for field in self._FIELDS
-            ).casefold()
-            if self._needle not in haystack:
-                return False
         for column, tokens in self._column_filters.items():
             if not any(
                 self._matches(model, source_row, source_parent, row, column, token)

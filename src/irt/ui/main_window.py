@@ -107,12 +107,6 @@ class MainWindow(QMainWindow):
         self.action_locations = self.toolbar.addAction("", self.manage_locations)
         self.toolbar.addSeparator()
 
-        self.search = QLineEdit()
-        self.search.setClearButtonEnabled(True)
-        self.search.textChanged.connect(self.proxy.set_search)
-        self.search.textChanged.connect(self._filters_changed)
-        self.toolbar.addWidget(self.search)
-
         self.lang_combo = QComboBox()
         for code, label in LANGUAGES.items():
             self.lang_combo.addItem(label, code)
@@ -256,9 +250,8 @@ class MainWindow(QMainWindow):
             self.table.setFocus()
 
     def reset_table_filters(self) -> None:
-        """Clear the column filters and the table search."""
+        """Clear the column filters."""
         self.filter_bar.clear_filters()
-        self.search.clear()
 
     def _make_tree(self) -> QTreeWidget:
         tree = QTreeWidget()
@@ -302,7 +295,6 @@ class MainWindow(QMainWindow):
         self.action_diff.setText(tr_("diff"))
         self.action_locations.setText(tr_("locations"))
         self.btn_save_location.setText(tr_("save_location"))
-        self.search.setPlaceholderText(tr_("search"))
         self.system_filter.setPlaceholderText(tr_("system_filter"))
         self.filter_bar.set_language(self.language)
         self.filter_bar.reset_button.setToolTip(
