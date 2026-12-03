@@ -294,6 +294,7 @@ def test_display_composition_prefers_the_scanned_slot():
 
 def test_inventory_hides_absent_slots_of_a_virtual_backplane(db, env, clock):
     adapter = {**module("PCIC", name="1784-PCIC 4.10.42"), "product_code": 73}
+    flex = {**module("FLEX", name="1794-ACNR15/D"), "product_code": 37}
     run_scan(
         db,
         env,
@@ -304,6 +305,9 @@ def test_inventory_hides_absent_slots_of_a_virtual_backplane(db, env, clock):
             RawObservation(address="bp/1/bp/0", kind="present", attrs=module("BB")),
             RawObservation(address="bp/1/bp/1", kind="no_response"),
             RawObservation(address="bp/1/bp/2", kind="no_response"),
+            RawObservation(address="bp/2", kind="present", attrs=flex),
+            RawObservation(address="bp/2/bp/0", kind="empty"),
+            RawObservation(address="bp/2/bp/1", kind="no_response"),
         ],
     )
 
@@ -313,6 +317,8 @@ def test_inventory_hides_absent_slots_of_a_virtual_backplane(db, env, clock):
     assert "bp/1" in addresses
     assert "bp/1/bp/1" not in addresses
     assert "bp/1/bp/2" not in addresses
+    assert "bp/2/bp/0" not in addresses
+    assert "bp/2/bp/1" in addresses
 
 
 def test_chassis_changes_appear_in_the_diff(db, env, clock):

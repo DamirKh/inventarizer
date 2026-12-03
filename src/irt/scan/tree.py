@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from irt.domain.hardware import is_flex_adapter as _is_flex_adapter
 from irt.domain.hardware import is_virtual_backplane as _is_virtual_backplane
 from irt.domain.identity import is_inverted_serial
 from irt.domain.models import ChassisRecord, ScanStatus
@@ -39,7 +40,6 @@ from irt.scan.base import (
 # 1756-CNB is 7.  Other communication adapters are checked by name and by the
 # ControlNet object attribute.
 CONTROLNET_CODES = {7, 22}
-FLEX_ADAPTER_CODES = {37}  # 1794-ACNR15 family
 
 
 def now_ms() -> int:
@@ -64,11 +64,7 @@ def is_virtual_backplane(info: ModuleInfo) -> bool:
 
 
 def is_flex_adapter(info: ModuleInfo) -> bool:
-    return (
-        info.product_code in FLEX_ADAPTER_CODES
-        or "1794-ACNR" in info.product_name
-        or "1734-ACNR" in info.product_name
-    )
+    return _is_flex_adapter(info.product_code, info.product_name)
 
 
 def is_plc(info: ModuleInfo) -> bool:
@@ -283,7 +279,10 @@ class _TreeScanner:
                     # A virtual backplane has no physical slots: silence
                     # means the module is absent, not that it failed.
                     continue
-                kind = "empty" if known_size else "no_response"
+                if flex_codes is not None:
+                    kind = "no_response"
+                else:
+                    kind = "empty" if known_size else "no_response"
                 self.observe(slot_address, kind)
                 self.node(slot_address, "slot")
                 if kind == "empty":

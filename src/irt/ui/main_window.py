@@ -59,7 +59,7 @@ from irt.db.queries import (
 )
 from irt.db.repo import ensure_system_named, find_system_by_name, set_node_location
 from irt.db.topology import redundancy_events
-from irt.domain.hardware import is_virtual_backplane
+from irt.domain.hardware import is_flex_adapter, is_virtual_backplane
 from irt.domain.ids import new_id
 from irt.ui.busy import busy
 from irt.ui.dialogs import AddSystemDialog, DiffDialog, ScanDialog
@@ -513,17 +513,25 @@ class MainWindow(QMainWindow):
             for row in composition.values()
             if self._is_virtual_adapter(row)
         }
+        flex = {
+            row.get("address") or ""
+            for row in composition.values()
+            if self._is_flex_adapter(row)
+        }
 
         def add(parent: QTreeWidgetItem, parent_id: str | None, depth: int) -> None:
             if depth > 8:
                 return
             for node in sorted(by_parent.get(parent_id, []), key=lambda item: item["address"]):
-                if (
-                    node["kind"] == "slot"
-                    and self._slot_parent(node["address"]) in virtual
-                ):
+                if node["kind"] == "slot":
+                    parent_address = self._slot_parent(node["address"])
                     row = composition.get(node["address"])
-                    if row is None or row.get("observed_kind") != "present":
+                    if parent_address in virtual:
+                        if row is None or row.get("observed_kind") != "present":
+                            continue
+                    elif parent_address in flex and (
+                        row is None or row.get("observed_kind") == "empty"
+                    ):
                         continue
                 label = self._node_label(node, names)
                 info = self._node_info(node, composition)
@@ -546,14 +554,22 @@ class MainWindow(QMainWindow):
 
         add(parent_item, None, 0)
 
-    def _is_virtual_adapter(self, row: dict) -> bool:
+    def _adapter_attrs(self, row: dict) -> dict:
         try:
             attrs = json.loads(row.get("attrs_json") or "{}")
         except json.JSONDecodeError:
-            return False
-        if not isinstance(attrs, dict):
-            return False
+            return {}
+        return attrs if isinstance(attrs, dict) else {}
+
+    def _is_virtual_adapter(self, row: dict) -> bool:
+        attrs = self._adapter_attrs(row)
         return is_virtual_backplane(
+            attrs.get("product_code"), attrs.get("product_name")
+        )
+
+    def _is_flex_adapter(self, row: dict) -> bool:
+        attrs = self._adapter_attrs(row)
+        return is_flex_adapter(
             attrs.get("product_code"), attrs.get("product_name")
         )
 

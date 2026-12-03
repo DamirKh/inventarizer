@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from irt.db.projections import rebuild
 from irt.db.repo import append_declared
-from irt.domain.hardware import is_virtual_backplane
+from irt.domain.hardware import is_flex_adapter, is_virtual_backplane
 from irt.domain.hlc import HLC
 from irt.domain.ids import new_id
 from irt.domain.models import DeclaredRecord
@@ -412,7 +412,7 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
     ).fetchall()
     by_address = {row["address"]: row for row in modules}
     modules = [
-        row for row in modules if not _is_absent_virtual_slot(row, by_address)
+        row for row in modules if not _is_absent_adapter_slot(row, by_address)
     ]
     chassis = conn.execute(
         """
@@ -501,13 +501,16 @@ def _slot_parent_address(address: str) -> str | None:
     return None
 
 
-def _is_absent_virtual_slot(row, by_address: dict) -> bool:
-    """Hide empty/no-response slots of a virtual backplane.
+def _is_absent_adapter_slot(row, by_address: dict) -> bool:
+    """Hide slots that do not exist as physical places.
 
-    PCIC/RN15S adapters have no physical slots.  An unanswered probe there
-    means the module does not exist, not that a real module is missing.
+    PCIC/RN15S adapters emulate a backplane: an unanswered probe means the
+    module does not exist.  Flex adapters report a module list, so an empty
+    placeholder is hidden, while ``no_response`` still records a real module
+    that did not answer.
     """
-    if row["observed_kind"] == "present":
+    kind = row["observed_kind"]
+    if kind == "present":
         return False
     parent = _slot_parent_address(row["address"])
     if parent is None:
@@ -516,7 +519,13 @@ def _is_absent_virtual_slot(row, by_address: dict) -> bool:
     if parent_row is None:
         return False
     attrs = _load_attrs(parent_row["attrs_json"])
-    return is_virtual_backplane(attrs.get("product_code"), attrs.get("product_name"))
+    code = attrs.get("product_code")
+    name = attrs.get("product_name")
+    if is_virtual_backplane(code, name):
+        return kind in ("empty", "no_response")
+    if is_flex_adapter(code, name):
+        return kind == "empty"
+    return False
 
 
 def display_composition(rows) -> list[dict]:
