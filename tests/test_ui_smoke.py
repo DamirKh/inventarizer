@@ -126,6 +126,20 @@ def test_chassis_name_is_not_matched_by_the_address_filter(window):
     assert window.proxy.data(window.proxy.index(0, COLUMNS.index("name"))) == "RCH2_P0024"
 
 
+def test_physical_order_action_toggles_without_explicit_argument(window):
+    window.action_by_chassis.setChecked(True)
+    window.toggle_physical_order()
+
+    assert window.physical_order
+    assert not window.table.isSortingEnabled()
+
+    window.action_by_chassis.setChecked(False)
+    window.toggle_physical_order()
+
+    assert not window.physical_order
+    assert window.table.isSortingEnabled()
+
+
 def test_slot_column_shows_the_number_and_filters_rows(window):
     window.model.set_rows(
         [

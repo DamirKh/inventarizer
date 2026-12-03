@@ -627,8 +627,10 @@ class MainWindow(QMainWindow):
         )
         self._update_status()
 
-    def toggle_physical_order(self, checked: bool) -> None:
+    def toggle_physical_order(self, checked: bool | None = None) -> None:
         """Group the table by logical chassis, then by slot."""
+        if checked is None:
+            checked = self.action_by_chassis.isChecked()
         self.physical_order = bool(checked)
         self.table.setSortingEnabled(False)
         self.proxy.sort(-1)
