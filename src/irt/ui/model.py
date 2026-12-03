@@ -19,6 +19,7 @@ COLUMNS = (
     "system",
     "address",
     "name",
+    "slot",
     "room",
     "rack",
     "kind",
@@ -104,6 +105,9 @@ class CompositionModel(QAbstractTableModel):
             return tr(self.language, row.get("kind") or "module")
         if column == "address" and row.get("kind") == "chassis":
             return chassis_container(row.get("address"))
+        if column == "slot":
+            slot = row.get("slot")
+            return slot if isinstance(slot, int) else ""
         if column == "firmware" and row.get("kind") == "chassis":
             return row.get("hw_rev") or ""
         if column == "size":

@@ -346,13 +346,18 @@ class _TreeScanner:
             node_address = f"{address}/cnet/{node}"
             self.found.cn_nodes += 1
             self.found.devices += 1
+            backplane = self.transport.backplane(node_route)
             attrs = module_attrs(info)
             attrs["cn_node"] = node
+            if backplane is not None and backplane.entry_module_slot is not None:
+                # The ControlNet node is a module inside the remote chassis.
+                # Class 0x66 reports the slot it occupies, which the address
+                # alone cannot express.
+                attrs["slot"] = backplane.entry_module_slot
             attrs.update(self.enrich(node_route, info, cn_node=node))
             self.observe(node_address, "present", attrs)
             self.node(node_address, "segment")
 
-            backplane = self.transport.backplane(node_route)
             self.scan_backplane(
                 node_route,
                 node_address,

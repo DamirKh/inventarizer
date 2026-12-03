@@ -66,6 +66,9 @@ Backplane / 2 -> Port 2 / 13          узел ControlNet 13
 - `irt/scan/tree.py` + `docs/architecture.md`: виртуальные backplane не
   создают asset шасси.
 - Обогащение: `program_name` (class `0x64`) и `cn_node` (схема v19).
+- Входной адаптер удалённого шасси сохраняет свой слот (`mod_addr` из CIP
+  class `0x66`) в `attrs.slot`: адрес узла ControlNet не содержит физической
+  позиции модуля.
 - Тесты: `tests/test_scan_tree.py`, golden-фикстура
   `tests/data/p33jar_topology.json` с обезличенными серийниками.
 

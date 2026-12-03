@@ -321,10 +321,10 @@ class DiffDialog(QDialog):
             table.setItem(row, 0, QTableWidgetItem(tr(language, entry.change)))
             table.setItem(row, 1, QTableWidgetItem(entry.address or tr(language, "system")))
             table.setItem(
-                row, 2, QTableWidgetItem(_describe(entry.before, entry.area))
+                row, 2, QTableWidgetItem(_describe(entry.before, entry.area, language))
             )
             table.setItem(
-                row, 3, QTableWidgetItem(_describe(entry.after, entry.area))
+                row, 3, QTableWidgetItem(_describe(entry.after, entry.area, language))
             )
             row += 1
 
@@ -343,7 +343,7 @@ class DiffDialog(QDialog):
         layout.addWidget(buttons)
 
 
-def _describe(row, area: str = "module") -> str:
+def _describe(row, area: str = "module", language: str = "ru") -> str:
     if row is None:
         return "—"
     if area == "chassis":
@@ -366,7 +366,12 @@ def _describe(row, area: str = "module") -> str:
     major = attrs.get("major")
     minor = attrs.get("minor")
     firmware = f" {major}.{minor}" if major is not None and minor is not None else ""
-    return f"{model} {serial}{firmware}".strip()
+    text = f"{model} {serial}{firmware}".strip()
+    slot = attrs.get("slot")
+    if isinstance(slot, int):
+        suffix = f"{tr(language, 'slot')} {slot}"
+        text = f"{text} · {suffix}" if text else suffix
+    return text
 
 
 class MoveDialog(QDialog):

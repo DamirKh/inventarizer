@@ -111,6 +111,8 @@ def test_scan_walks_root_and_remote_chassis():
     assert "bp/2/cnet/5" in found
     assert found["bp/2/cnet/1/bp/1"].attrs["product_name"] == "1756-IB16I/A"
     assert found["bp/2/cnet/1"].attrs["cn_node"] == 1
+    assert found[""].attrs["slot"] == 0
+    assert found["bp/2/cnet/1"].attrs["slot"] == 0
 
     chassis = {row.address: row for row in result.chassis}
     assert set(chassis) == {"", "bp/2/cnet/1"}
@@ -265,6 +267,9 @@ def test_anonymized_p33jar_golden_topology():
     assert "bp/2/cnet/16/bp/0" in found
     assert found["bp/0"].attrs["program_name"] == "P0024IB"
     assert found["bp/2/cnet/14"].attrs["program_name"] == "RemoteProgram"
+    assert found[""].attrs["slot"] == 4
+    assert found["bp/2/cnet/1"].attrs["slot"] == 0
+    assert found["bp/2/cnet/14"].attrs["slot"] == 0
 
     chassis = {row.address for row in result.chassis}
     assert chassis == {"", "bp/2/cnet/1", "bp/2/cnet/14"}

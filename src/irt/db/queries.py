@@ -368,21 +368,30 @@ def inventory(conn: sqlite3.Connection, system_id: str) -> list[dict]:
 
 
 def display_composition(rows) -> list[dict]:
-    """Move the entry adapter from the abstract root address to its real slot.
+    """Prepare inventory rows for the table.
 
-    A live scan records the entry module at ``""`` (the chassis entry point),
-    while a migrated snapshot has it at ``bp/<slot>``. For the user both are
-    the same physical slot, so the UI shows the adapter there.
+    Adds the physical ``slot`` of every module and moves the entry adapter
+    from the abstract root address to its real slot. A live scan records the
+    entry module at ``""`` (the chassis entry point), while a migrated
+    snapshot has it at ``bp/<slot>``. For the user both are the same physical
+    slot, so the UI shows the adapter there.
     """
     items = [dict(row) for row in rows]
     occupied = {item["address"] for item in items if item["address"]}
+    chassis_sizes = {
+        item["address"]: item.get("size")
+        for item in items
+        if item.get("kind") == "chassis"
+    }
+    for item in items:
+        item["slot"] = _display_slot(item, chassis_sizes, occupied)
+
     result: list[dict] = []
     for item in items:
         if item["address"] or item.get("kind", "module") != "module":
             result.append(item)
             continue
-        attrs = _load_attrs(item.get("attrs_json"))
-        slot = attrs.get("slot")
+        slot = item.get("slot")
         if isinstance(slot, int) and 0 <= slot <= 254:
             address = f"bp/{slot}"
             if address not in occupied:
@@ -391,6 +400,53 @@ def display_composition(rows) -> list[dict]:
             continue
         result.append(item)
     return result
+
+
+def _display_slot(
+    item: dict, chassis_sizes: dict[str, int | None], occupied: set[str]
+) -> int | None:
+    """Physical slot of a module row.
+
+    Preference: the slot recorded by the scan, then the slot encoded in the
+    address, then the only slot missing from a complete chassis scan. The last
+    rule covers old snapshots of remote entry adapters: the scanner skips the
+    entry slot but records every other slot, including empty ones.
+    """
+    if item.get("kind", "module") != "module":
+        return None
+    attrs = _load_attrs(item.get("attrs_json"))
+    slot = attrs.get("slot")
+    if isinstance(slot, int) and 0 <= slot <= 254:
+        return slot
+    address = item.get("address") or ""
+    parsed = _slot_from_address(address)
+    if parsed is not None:
+        return parsed
+    if address in chassis_sizes:
+        return _missing_entry_slot(address, chassis_sizes[address], occupied)
+    return None
+
+
+def _slot_from_address(address: str) -> int | None:
+    parts = address.split("/")
+    if len(parts) >= 2 and parts[-2] == "bp" and parts[-1].isdigit():
+        return int(parts[-1])
+    return None
+
+
+def _missing_entry_slot(
+    address: str, size: int | None, occupied: set[str]
+) -> int | None:
+    if not size or size <= 0:
+        return None
+    missing: list[int] = []
+    for slot in range(size):
+        slot_address = f"{address}/bp/{slot}" if address else f"bp/{slot}"
+        if slot_address not in occupied:
+            missing.append(slot)
+            if len(missing) > 1:
+                return None
+    return missing[0] if missing else None
 
 
 def _load_attrs(text: str | None) -> dict:

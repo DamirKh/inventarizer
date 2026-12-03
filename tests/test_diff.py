@@ -158,6 +158,7 @@ def test_entry_adapter_is_displayed_in_its_physical_slot():
     ]
     shown = display_composition(rows)
     assert [row["address"] for row in shown] == ["bp/1", "bp/2"]
+    assert [row["slot"] for row in shown] == [1, 2]
 
 
 def test_root_row_is_dropped_when_the_slot_is_already_occupied():
@@ -170,6 +171,120 @@ def test_root_row_is_dropped_when_the_slot_is_already_occupied():
     shown = display_composition(rows)
     assert len(shown) == 1
     assert shown[0]["device_id"] == "d2"
+
+
+def test_display_composition_slots_modules_and_leaves_chassis_empty():
+    from irt.db.queries import display_composition
+
+    rows = [
+        {"address": "bp/2", "kind": "module", "attrs_json": "{}"},
+        {
+            "address": "bp/2/cnet/12",
+            "kind": "chassis",
+            "size": 10,
+            "attrs_json": "{}",
+        },
+    ]
+    shown = display_composition(rows)
+
+    module = next(row for row in shown if row["kind"] == "module")
+    chassis = next(row for row in shown if row["kind"] == "chassis")
+    assert module["slot"] == 2
+    assert chassis["slot"] is None
+
+
+def test_display_composition_infers_remote_entry_slot():
+    from irt.db.queries import display_composition
+
+    rows = [
+        {
+            "address": "bp/2/cnet/12",
+            "kind": "chassis",
+            "size": 10,
+            "attrs_json": "{}",
+        },
+        {"address": "bp/2/cnet/12", "kind": "module", "attrs_json": "{}"},
+    ]
+    rows += [
+        {
+            "address": f"bp/2/cnet/12/bp/{slot}",
+            "kind": "module",
+            "attrs_json": "{}",
+        }
+        for slot in range(1, 10)
+    ]
+
+    shown = display_composition(rows)
+    adapter = next(
+        row
+        for row in shown
+        if row["kind"] == "module" and row["address"] == "bp/2/cnet/12"
+    )
+    assert adapter["slot"] == 0
+
+
+def test_display_composition_does_not_guess_an_ambiguous_entry_slot():
+    from irt.db.queries import display_composition
+
+    rows = [
+        {
+            "address": "bp/2/cnet/12",
+            "kind": "chassis",
+            "size": 10,
+            "attrs_json": "{}",
+        },
+        {"address": "bp/2/cnet/12", "kind": "module", "attrs_json": "{}"},
+    ]
+    rows += [
+        {
+            "address": f"bp/2/cnet/12/bp/{slot}",
+            "kind": "module",
+            "attrs_json": "{}",
+        }
+        for slot in range(2, 10)
+    ]
+
+    shown = display_composition(rows)
+    adapter = next(
+        row
+        for row in shown
+        if row["kind"] == "module" and row["address"] == "bp/2/cnet/12"
+    )
+    assert adapter["slot"] is None
+
+
+def test_display_composition_prefers_the_scanned_slot():
+    from irt.db.queries import display_composition
+
+    rows = [
+        {
+            "address": "bp/2/cnet/12",
+            "kind": "chassis",
+            "size": 10,
+            "attrs_json": "{}",
+        },
+        {
+            "address": "bp/2/cnet/12",
+            "kind": "module",
+            "attrs_json": '{"slot": 3}',
+        },
+    ]
+    rows += [
+        {
+            "address": f"bp/2/cnet/12/bp/{slot}",
+            "kind": "module",
+            "attrs_json": "{}",
+        }
+        for slot in range(1, 10)
+    ]
+
+    shown = display_composition(rows)
+    adapter = next(
+        row
+        for row in shown
+        if row["kind"] == "module" and row["address"] == "bp/2/cnet/12"
+    )
+    assert adapter["slot"] == 3
 
 
 def test_chassis_changes_appear_in_the_diff(db, env, clock):

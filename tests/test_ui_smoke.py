@@ -125,6 +125,23 @@ def test_chassis_name_is_not_matched_by_the_address_filter(window):
     assert window.proxy.data(window.proxy.index(0, COLUMNS.index("name"))) == "RCH2_P0024"
 
 
+def test_slot_column_shows_the_number_and_filters_rows(window):
+    window.model.set_rows(
+        [
+            {"address": "bp/2", "kind": "module", "slot": 2},
+            {"address": "bp/10", "kind": "module", "slot": 10},
+            {"address": "bp/2/cnet/12", "kind": "chassis", "slot": None},
+        ]
+    )
+    column = COLUMNS.index("slot")
+    assert window.model.headerData(column, Qt.Orientation.Horizontal) == "Слот"
+    assert window.model.data(window.model.index(0, column)) == 2
+    assert window.model.data(window.model.index(2, column)) == ""
+
+    _set_filter(window, "slot", "10")
+    assert window.proxy.rowCount() == 1
+
+
 def test_language_selector_is_right_aligned_in_the_toolbar(window):
     window.resize(1000, 700)
     window.show()
