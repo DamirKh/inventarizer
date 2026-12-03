@@ -187,16 +187,24 @@ def test_slot_column_shows_the_number_and_filters_rows(window):
         [
             {"address": "bp/2", "kind": "module", "slot": 2},
             {"address": "bp/10", "kind": "module", "slot": 10},
+            {"address": "bp/0", "kind": "module", "slot": 0},
             {"address": "bp/2/cnet/12", "kind": "chassis", "slot": None},
         ]
     )
     column = COLUMNS.index("slot")
     assert window.model.headerData(column, Qt.Orientation.Horizontal) == "Слот"
     assert window.model.data(window.model.index(0, column)) == 2
-    assert window.model.data(window.model.index(2, column)) == ""
+    assert window.model.data(window.model.index(2, column)) == 0
+    assert window.model.data(window.model.index(3, column)) == ""
 
     _set_filter(window, "slot", "10")
     assert window.proxy.rowCount() == 1
+
+    _set_filter(window, "slot", "0")
+    assert window.proxy.rowCount() == 1
+    assert (
+        window.proxy.data(window.proxy.index(0, COLUMNS.index("address"))) == "bp/0"
+    )
 
 
 def test_empty_and_not_empty_filters(window):

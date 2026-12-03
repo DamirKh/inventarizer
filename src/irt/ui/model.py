@@ -177,11 +177,15 @@ class ColumnFilterProxy(QSortFilterProxyModel):
     def _matches(self, model, source_row, source_parent, row, column, token) -> bool:
         name = COLUMNS[column]
         index = model.index(source_row, column, source_parent)
-        display = str(model.data(index, Qt.ItemDataRole.DisplayRole) or "")
+        value = model.data(index, Qt.ItemDataRole.DisplayRole)
+        display = "" if value is None else str(value)
         if token == EMPTY_FILTER:
             return not display.strip()
         if token == NOT_EMPTY_FILTER:
             return bool(display.strip())
+        if name == "slot":
+            # Slots are numbers: "0" must not match 10 or 20.
+            return display.strip() == token
         if name == "address":
             raw = str(row.get("address") or "")
             folded = raw.casefold()
