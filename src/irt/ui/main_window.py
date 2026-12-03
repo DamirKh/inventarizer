@@ -610,10 +610,14 @@ class MainWindow(QMainWindow):
         header = self.table.horizontalHeader()
         metrics = self.table.fontMetrics()
         sample = min(len(rows), 300)
+        name_column = COLUMNS.index("name")
         for column in range(self.model.columnCount()):
             title = self.model.headerData(column, Qt.Orientation.Horizontal) or ""
             width = metrics.horizontalAdvance(str(title)) + 24
-            for row in range(sample):
+            # Names exist only for a few chassis rows, so scan them all: a
+            # sample of the first rows usually misses the chassis in big systems.
+            limit = len(rows) if column == name_column else sample
+            for row in range(limit):
                 value = self.model.data(self.model.index(row, column)) or ""
                 width = max(width, metrics.horizontalAdvance(str(value)) + 16)
             header.resizeSection(column, min(width, 360))

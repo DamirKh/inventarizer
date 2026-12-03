@@ -18,6 +18,7 @@ from irt.ui.i18n import tr
 COLUMNS = (
     "system",
     "address",
+    "name",
     "room",
     "rack",
     "kind",
@@ -102,7 +103,7 @@ class CompositionModel(QAbstractTableModel):
         if column == "kind":
             return tr(self.language, row.get("kind") or "module")
         if column == "address" and row.get("kind") == "chassis":
-            return row.get("name") or chassis_container(row.get("address"))
+            return chassis_container(row.get("address"))
         if column == "firmware" and row.get("kind") == "chassis":
             return row.get("hw_rev") or ""
         if column == "size":
@@ -188,9 +189,7 @@ class ColumnFilterProxy(QSortFilterProxyModel):
                     folded in (base, token)
                     or folded.startswith(token + "/")
                 )
-            haystack = " ".join(
-                (display, raw, str(row.get("name") or ""))
-            ).casefold()
+            haystack = " ".join((display, raw)).casefold()
             return token in haystack
         if name == "kind":
             raw = str(row.get("kind") or "")

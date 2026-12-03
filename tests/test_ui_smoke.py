@@ -88,6 +88,43 @@ def test_language_switch_reloads_the_model(window):
     assert window.model.rowCount() == 2
 
 
+def _row_index(window, kind: str) -> int:
+    for index in range(window.model.rowCount()):
+        row = window.model.row_at(index)
+        if row is not None and row["kind"] == kind:
+            return index
+    raise AssertionError(f"no {kind} row")
+
+
+def test_chassis_name_has_its_own_column(window):
+    chassis_index = _row_index(window, "chassis")
+    chassis = window.model.row_at(chassis_index)
+    window._set_declared("device", chassis["device_id"], "name", "RCH2_P0024")
+
+    chassis_index = _row_index(window, "chassis")
+    model = window.model
+    assert model.data(model.index(chassis_index, COLUMNS.index("address"))) == "root"
+    assert (
+        model.data(model.index(chassis_index, COLUMNS.index("name"))) == "RCH2_P0024"
+    )
+    width = window.table.horizontalHeader().sectionSize(COLUMNS.index("name"))
+    assert width >= window.table.fontMetrics().horizontalAdvance("RCH2_P0024") + 16
+
+
+def test_chassis_name_is_not_matched_by_the_address_filter(window):
+    chassis_index = _row_index(window, "chassis")
+    chassis = window.model.row_at(chassis_index)
+    window._set_declared("device", chassis["device_id"], "name", "RCH2_P0024")
+
+    _set_filter(window, "address", "RCH2_P0024")
+    assert window.proxy.rowCount() == 0
+
+    _set_filter(window, "address", "")
+    _set_filter(window, "name", "RCH2_P0024")
+    assert window.proxy.rowCount() == 1
+    assert window.proxy.data(window.proxy.index(0, COLUMNS.index("name"))) == "RCH2_P0024"
+
+
 def test_language_selector_is_right_aligned_in_the_toolbar(window):
     window.resize(1000, 700)
     window.show()
@@ -218,7 +255,8 @@ def test_chassis_name_is_stored_on_the_serial(window):
     window.refresh()
 
     row = _chassis_row(window)
-    assert window.proxy.data(window.proxy.index(row, COLUMNS.index("address"))) == "A"
+    assert window.proxy.data(window.proxy.index(row, COLUMNS.index("address"))) == "root"
+    assert window.proxy.data(window.proxy.index(row, COLUMNS.index("name"))) == "A"
 
 
 def _add_system(window, name: str, entry_point: str, serial: str) -> str:
