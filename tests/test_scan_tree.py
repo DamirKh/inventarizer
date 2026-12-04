@@ -168,6 +168,9 @@ def test_flex_adapter_uses_class_78_module_count():
     assert "bp/1/bp/0" in found
     assert "bp/1/bp/1" in found
     assert "bp/1/bp/2" not in found
+    assert found["bp/1/bp/0"].attrs["product_code"] == 641
+    assert found["bp/1/bp/0"].attrs["product_name"] == "1794-IB16"
+    assert found["bp/1/bp/1"].attrs["product_code"] == 401
 
 
 def test_enrichment_reads_plc_name_and_program():

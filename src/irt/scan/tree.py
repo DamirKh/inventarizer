@@ -41,6 +41,27 @@ from irt.scan.base import (
 # ControlNet object attribute.
 CONTROLNET_CODES = {7, 22}
 
+# Flex/PointIO adapters return a list of module type codes from class 0x78
+# instead of exposing identity objects at slot routes.  A code is enough to
+# inventory the module, even when the catalog name is not known yet.
+FLEX_MODULE_NAMES = {
+    641: "1794-IB16",  # 16 Point 24V DC Input Sink
+    401: "1794-OB16",  # 16 Point 24V DC Output Source
+}
+
+
+def flex_module_info(code: int) -> ModuleInfo:
+    return ModuleInfo(
+        vendor=1,
+        product_type=7,
+        product_code=code,
+        major=0,
+        minor=0,
+        status="",
+        serial="",
+        product_name=FLEX_MODULE_NAMES.get(code, f"Flex module {code}"),
+    )
+
 
 def now_ms() -> int:
     return time.time_ns() // 1_000_000
@@ -273,16 +294,19 @@ class _TreeScanner:
             slot_address = _slot_address(address, slot)
             slot_route = child_route(route, BACKPLANE_PORT, slot)
             self.report(f"{address or 'root'} / slot {slot}")
-            child = self.transport.identity(slot_route)
+            if flex_codes is not None:
+                code = flex_codes[slot] if slot < len(flex_codes) else 0
+                if not code:
+                    continue
+                child = flex_module_info(code)
+            else:
+                child = self.transport.identity(slot_route)
             if child is None:
                 if is_virtual_backplane(info):
                     # A virtual backplane has no physical slots: silence
                     # means the module is absent, not that it failed.
                     continue
-                if flex_codes is not None:
-                    kind = "no_response"
-                else:
-                    kind = "empty" if known_size else "no_response"
+                kind = "empty" if known_size else "no_response"
                 self.observe(slot_address, kind)
                 self.node(slot_address, "slot")
                 if kind == "empty":
